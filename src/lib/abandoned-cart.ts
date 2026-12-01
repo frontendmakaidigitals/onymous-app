@@ -230,8 +230,8 @@ export type UpsertAbandonedCartInput = {
  * - Latest items/total win.
  * - Identity fields (name/email/customerId/fpVisitorId) are only filled, never nulled.
  * - source escalates cart -> checkout within a cycle, never back.
- * - Every call moves lastActivityAt (resets the send timer).
- * - Empty cart clears the row instead (no send).
+ * - Every call with items moves lastActivityAt (resets the send timer).
+ * - Empty carts are ignored: no row is created and a saved one keeps its items.
  * - Rebuilds recoveryLink + checkoutPath on every call, so they always match the latest cart.
  */
 export async function upsertAbandonedCart(input: UpsertAbandonedCartInput) {
@@ -239,10 +239,9 @@ export async function upsertAbandonedCart(input: UpsertAbandonedCartInput) {
   const phone = input.phone;
   const items = normalizeItems(input.items);
 
-  if (!items.length) {
-    await clearAbandonedCart(shop, phone, input.cartToken ?? null);
-    return null;
-  }
+  // Empty carts are never stored: Shopify empties the cart on purchase, and a shopper's
+  // other devices start empty. Either would wipe the saved items.
+  if (!items.length) return null;
 
   const total =
     typeof input.total === "number" && Number.isFinite(input.total) && input.total >= 0
@@ -321,21 +320,6 @@ export async function upsertAbandonedCart(input: UpsertAbandonedCartInput) {
   return { id: row.id, recoveryLink: link, source };
 }
 
-/** Cart emptied: keep the row (and its stats), but there's nothing to recover. */
-export async function clearAbandonedCart(shop: string, phone: string, cartToken: string | null) {
-  const token = baseCartToken(cartToken);
-  await prisma.abandonedCart.updateMany({
-    where: { shop, phone, isPurchased: false },
-    data: {
-      items: [],
-      total: 0,
-      checkoutPath: null,
-      lastActivityAt: new Date(),
-      ...(token ? { cartToken: token } : {}),
-    },
-  });
-}
-
 /**
  * How a purchase relates to our recovery flow:
  *   recovered  — order carries this row's gc_recover id (bought through the link)
@@ -401,23 +385,11 @@ export async function markAbandonedCartPurchased(args: {
     purchaseTotal: orderTotal,
     purchaseCurrency: str(args.orderCurrency, 3)?.toUpperCase() ?? null,
   };
-  const closed: { id: string; attribution: PurchaseAttribution; deleted: boolean }[] = [];
+  const closed: { id: string; attribution: PurchaseAttribution }[] = [];
 
   for (const row of rows) {
-    let attribution = attributePurchase(row, recoveryCartId);
-
-    // Bought in the same funnel, before any message or click: nothing to recover, drop the row.
-    if (attribution === "organic") {
-      const { count } = await prisma.abandonedCart.deleteMany({
-        where: { id: row.id, isPurchased: false, abandonedSentAt: null },
-      });
-      if (count) {
-        closed.push({ id: row.id, attribution, deleted: true });
-        continue;
-      }
-      // A message went out between the read and the delete: keep the row, count it as influenced.
-      attribution = "influenced";
-    }
+    // Every bought cart is kept with its items, including "organic" ones
+    const attribution = attributePurchase(row, recoveryCartId);
 
     // isPurchased: false in the where -> a concurrent webhook/order path can't double-close
     const { count } = await prisma.abandonedCart.updateMany({
@@ -430,7 +402,7 @@ export async function markAbandonedCartPurchased(args: {
         ...purchase,
       },
     });
-    if (count) closed.push({ id: row.id, attribution, deleted: false });
+    if (count) closed.push({ id: row.id, attribution });
   }
 
   return closed;
