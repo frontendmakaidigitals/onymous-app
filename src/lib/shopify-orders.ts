@@ -187,9 +187,9 @@ function orderPhoneKeys(o: ShopifyOrder): string[] {
  *           imported from Zoko's flow export by script/import-zoko-export.ts).
  * 3. delivery: the provider reported a recovery message delivered/read to the order's phone
  *           in the ATTRIBUTION_DAYS before the order (live webhook events; includes the
- *           provider's own follow-up messages). The event alone is enough: the cart or
- *           product-view row can be gone by then (a purchase used to delete it). Keep the
- *           recovery webhook's &template= set so other broadcasts never arrive as events.
+ *           provider's own follow-up messages). Only our recovery templates count (see the
+ *           query); events from before the template was captured need a tracked cart or
+ *           product-view row for the phone instead.
  * 4. cart:  only for shops with no provider events at all (e.g. no status webhook yet): a
  *           message Onymous sent to the order's phone in the window, from the cart rows.
  */
@@ -211,10 +211,37 @@ export async function findAttribution(db: Db, shop: string, o: ShopifyOrder): Pr
   const orderAt = new Date(o.created_at);
   const from = new Date(orderAt.getTime() - ATTRIBUTION_DAYS * 86_400_000);
 
+  // Our recovery templates: the ones sent right after one of our own sends (cart / product view
+  // rows), plus any in an imported flow export. The provider account also sends other flows and
+  // broadcasts, so a message only counts when its template is one of ours. Events logged before
+  // the template was captured have none; those still need a tracked row for the phone.
   const delivered = await db.$queryRaw<{ n: number }[]>`
+    WITH ours AS (
+      SELECT DISTINCT t.template FROM stores."RecoveryEvent" t
+      WHERE t.shop = ${shop} AND t.template IS NOT NULL AND t.at >= ${new Date(orderAt.getTime() - 30 * 86_400_000)}
+        AND (t.origin = 'import' OR EXISTS (
+          SELECT 1 FROM stores."AbandonedCart" c
+          CROSS JOIN LATERAL (VALUES (c."abandonedSentAt"), (c."lastAbandonedSentAt")) m(at)
+          WHERE c.shop = ${shop} AND right(regexp_replace(c.phone, '\\D', '', 'g'), 9) = t."phoneKey"
+            AND m.at BETWEEN t.at - interval '15 minutes' AND t.at + interval '1 minute'
+          UNION ALL
+          SELECT 1 FROM stores."ProductView" v
+          CROSS JOIN LATERAL (VALUES (v."abandonedSentAt"), (v."lastAbandonedSentAt")) m(at)
+          WHERE v.shop = ${shop} AND right(regexp_replace(v.phone, '\\D', '', 'g'), 9) = t."phoneKey"
+            AND m.at BETWEEN t.at - interval '15 minutes' AND t.at + interval '1 minute'))
+    )
     SELECT COUNT(*)::int AS n FROM stores."RecoveryEvent" e
     WHERE e.shop = ${shop} AND e.origin = 'webhook' AND e.event IN ('delivered', 'read')
-      AND e."phoneKey" = ANY(${keys}::text[]) AND e.at >= ${from} AND e.at <= ${orderAt}`;
+      AND e."phoneKey" = ANY(${keys}::text[]) AND e.at >= ${from} AND e.at <= ${orderAt}
+      AND (
+        e.template IN (SELECT template FROM ours)
+        OR (e.template IS NULL AND EXISTS (
+          SELECT 1 FROM stores."AbandonedCart" c
+          WHERE c.shop = ${shop} AND right(regexp_replace(c.phone, '\\D', '', 'g'), 9) = e."phoneKey"
+          UNION ALL
+          SELECT 1 FROM stores."ProductView" v
+          WHERE v.shop = ${shop} AND right(regexp_replace(v.phone, '\\D', '', 'g'), 9) = e."phoneKey"))
+      )`;
   if (delivered[0]?.n) return { via: "message", table: null, id: null, clicked: false, source: "delivery" };
 
   // Provider events exist for this shop: they are the source of truth, no guessing from carts

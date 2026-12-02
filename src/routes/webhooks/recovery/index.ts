@@ -101,6 +101,37 @@ function all(o: unknown, ...paths: string[]): string[] {
   return [...out];
 }
 
+/**
+ * The template name wherever the provider put it: any key containing "template" (nested
+ * too), as a string or as an object with a name. Providers differ, and Zoko's status
+ * events carry it under a key the fixed paths below do not cover.
+ */
+function templateOf(o: unknown, depth = 0): string | null {
+  if (!o || typeof o !== "object" || depth > 4) return null;
+  for (const [k, v] of Object.entries(o as Obj)) {
+    if (/template/i.test(k)) {
+      if (isSet(v) && typeof v !== "object") return String(v).trim();
+      if (v && typeof v === "object") {
+        const n = first(v, "name", "templateName", "template_name", "id");
+        if (n) return n;
+      }
+    }
+  }
+  for (const v of Object.values(o as Obj)) {
+    const found = typeof v === "object" ? templateOf(v, depth + 1) : null;
+    if (found) return found;
+  }
+  return null;
+}
+
+/** Key names only (never values), for working out a provider's payload shape from the logs. */
+function keyPaths(o: unknown, prefix = "", depth = 0): string[] {
+  if (!o || typeof o !== "object" || depth > 3) return [];
+  return Object.entries(o as Obj).flatMap(([k, v]) =>
+    typeof v === "object" && v ? [`${prefix}${k}.`, ...keyPaths(v, `${prefix}${k}.`, depth + 1)] : [`${prefix}${k}`],
+  );
+}
+
 function asNumber(v: string | null): number | null {
   if (!v) return null;
   const n = Number(v.replace(/[^\d.-]/g, ""));
@@ -207,7 +238,7 @@ const recoveryWebhookRoutes: FastifyPluginAsync = async (app) => {
     // Only our recovery template (account-level webhooks send every outgoing message)
     const wantTemplate = q.template;
     if (event !== "purchase" && wantTemplate) {
-      const got = first(body, "template", "template_name", "templateId", "template_id", "templateName", "message.template");
+      const got = templateOf(body);
       if (got && got !== wantTemplate) return reply.send({ ok: true, event, ignored: "other template" });
     }
 
@@ -228,6 +259,9 @@ const recoveryWebhookRoutes: FastifyPluginAsync = async (app) => {
         first(body, "message_id", "messageId", "msg_id", "zoko_message_id", "wamid", "message.id", "messageID") ??
         (zokoStyle ? first(body, "id") : null) ??
         `${phoneKey ?? "?"}:${at.toISOString()}`; // no id from the provider: one row per phone + time
+      if (!templateOf(body)) {
+        req.log.info({ source, event, keys: keyPaths(body).slice(0, 60) }, "[recovery-webhook] no template in payload");
+      }
       try {
         await prisma.recoveryEvent.createMany({
           data: [{
@@ -239,7 +273,7 @@ const recoveryWebhookRoutes: FastifyPluginAsync = async (app) => {
             at,
             messageId,
             orderId: "",
-            template: first(body, "template", "template_name", "templateId", "template_id", "templateName", "message.template"),
+            template: templateOf(body),
             origin: "webhook",
           }],
           skipDuplicates: true,
