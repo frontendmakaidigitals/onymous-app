@@ -211,6 +211,8 @@ export async function findAttribution(db: Db, shop: string, o: ShopifyOrder): Pr
   const orderAt = new Date(o.created_at);
   const from = new Date(orderAt.getTime() - ATTRIBUTION_DAYS * 86_400_000);
 
+  // Where an imported Zoko flow export covers the time, it is the source of truth: only messages
+  // it lists count. Elsewhere:
   // Our recovery templates: the ones sent right after one of our own sends (cart / product view
   // rows), plus any in an imported flow export. The provider account also sends other flows and
   // broadcasts, so a message only counts when its template is one of ours. Events logged before
@@ -235,7 +237,16 @@ export async function findAttribution(db: Db, shop: string, o: ShopifyOrder): Pr
       AND e."phoneKey" = ANY(${keys}::text[]) AND e.at >= ${from} AND e.at <= ${orderAt}
       AND (
         e.template IN (SELECT template FROM ours)
-        OR (e.template IS NULL AND EXISTS (
+        OR EXISTS (
+          SELECT 1 FROM stores."RecoveryEvent" i
+          WHERE i.shop = ${shop} AND i.origin = 'import' AND i."phoneKey" = e."phoneKey"
+            AND (i."messageId" = e."messageId"
+                 OR (i.event = 'sent' AND i.at BETWEEN e.at - interval '12 hours' AND e.at + interval '3 minutes')))
+        OR (e.template IS NULL
+          AND COALESCE(e.at NOT BETWEEN
+                (SELECT MIN(i.at) FROM stores."RecoveryEvent" i WHERE i.shop = ${shop} AND i.origin = 'import')
+                AND (SELECT MAX(i.at) FROM stores."RecoveryEvent" i WHERE i.shop = ${shop} AND i.origin = 'import'), TRUE)
+          AND EXISTS (
           SELECT 1 FROM stores."AbandonedCart" c
           WHERE c.shop = ${shop} AND right(regexp_replace(c.phone, '\\D', '', 'g'), 9) = e."phoneKey"
           UNION ALL
