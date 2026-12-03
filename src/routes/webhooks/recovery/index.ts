@@ -259,8 +259,21 @@ const recoveryWebhookRoutes: FastifyPluginAsync = async (app) => {
         first(body, "message_id", "messageId", "msg_id", "zoko_message_id", "wamid", "message.id", "messageID") ??
         (zokoStyle ? first(body, "id") : null) ??
         `${phoneKey ?? "?"}:${at.toISOString()}`; // no id from the provider: one row per phone + time
+      // Which kind of message this is, to tell a flow's template from a chat or another flow.
+      // Only these descriptive fields are logged, never the phone or customer details.
+      const shape = {
+        rawEvent: first(body, "event"),
+        type: first(body, "type"),
+        direction: first(body, "direction"),
+        platform: first(body, "platform"),
+        senderName: first(body, "senderName"),
+        deliveryStatus: first(body, "deliveryStatus"),
+        messageId,
+      };
       if (!templateOf(body)) {
-        req.log.info({ source, event, keys: keyPaths(body).slice(0, 60) }, "[recovery-webhook] no template in payload");
+        req.log.info({ source, event, keys: keyPaths(body).slice(0, 60), ...shape }, "[recovery-webhook] no template in payload");
+      } else {
+        req.log.info({ source, event, template: templateOf(body), ...shape }, "[recovery-webhook] template in payload");
       }
       try {
         await prisma.recoveryEvent.createMany({
