@@ -14,8 +14,10 @@
 //            (default 1) before the order; the cart is marked assisted (clicked) or influenced.
 // - One row per Shopify order, keyed by (storeId, shopifyOrderId = the order's GID).
 // - paidTotal is current_total_price in the shop's currency, so refunds and
-//   order edits are reflected the next time Shopify sends orders/updated.
-// - Cancelled and test orders are not sales: their row is removed / never written.
+//   order edits are reflected the next time Shopify sends orders/updated; a cancelled
+//   order keeps its original total_price.
+// - Every real order is kept, paid, pending or cancelled. Test orders are not sales:
+//   their row is removed / never written.
 import crypto from "crypto";
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@/generated/prisma/client";
@@ -116,9 +118,10 @@ function toRow(store: OrderStore, o: ShopifyOrder) {
     shippingHandle: o.shipping_lines?.[0]?.code ?? null,
     currency: o.currency ?? store.currency,
     paidCurrency: o.presentment_currency ?? o.currency ?? store.currency,
-    paidTotal: num(o.current_total_price ?? o.total_price),
+    // A cancelled order keeps what it was placed for (Shopify zeroes its current total)
+    paidTotal: num(o.cancelled_at ? o.total_price ?? o.current_total_price : o.current_total_price ?? o.total_price),
     conversionRateAtPayment: 1,
-    vatAmount: num(o.current_total_tax ?? o.total_tax),
+    vatAmount: num(o.cancelled_at ? o.total_tax ?? o.current_total_tax : o.current_total_tax ?? o.total_tax),
     discountCode: o.discount_codes?.[0]?.code ?? null,
     discountAmountDisplay: num(o.total_discounts),
     customerName,
@@ -138,11 +141,12 @@ export function recoveryCartId(o: ShopifyOrder): string | null {
 }
 
 /**
- * Test orders (payment gateway in test mode) are not sales, so they are skipped like cancelled
- * ones. SHOPIFY_INCLUDE_TEST_ORDERS=1 counts them, for trying the recovery flow on a dev store.
+ * Test orders (payment gateway in test mode) are not sales, so they are skipped. Every real
+ * order counts, paid, pending or cancelled. SHOPIFY_INCLUDE_TEST_ORDERS=1 counts test orders
+ * too, for trying the recovery flow on a dev store.
  */
 export const INCLUDE_TEST_ORDERS = process.env.SHOPIFY_INCLUDE_TEST_ORDERS === "1";
-const notASale = (o: ShopifyOrder) => !!o.cancelled_at || (!!o.test && !INCLUDE_TEST_ORDERS);
+const notASale = (o: ShopifyOrder) => !!o.test && !INCLUDE_TEST_ORDERS;
 
 export type SyncResult = "created" | "updated" | "removed" | "skipped";
 
@@ -321,9 +325,9 @@ export async function syncShopifyOrder(store: OrderStore, o: ShopifyOrder): Prom
       orderBy: { createdAt: "asc" },
     });
 
-    // Cancelled and test orders are not sales: removed, and they stop counting for their cart
+    // Test orders are not sales: removed, and they stop counting for their cart
     if (notASale(o)) {
-      if (o.cancelled_at || existing.some((e) => e.attribution)) {
+      if (existing.some((e) => e.attribution)) {
         await clearPurchaseMarks(tx, store.shopDomain, orderNumericId, orderAt);
       }
       if (!existing.length) return "skipped";
