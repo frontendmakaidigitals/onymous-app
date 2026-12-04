@@ -224,8 +224,12 @@ const recoveryWebhookRoutes: FastifyPluginAsync = async (app) => {
     //         id: <message id, same for every status>, phone, platformTimestamp }
     // so take the first field that names a known event, status fields before the generic "event".
     const zokoStyle = /^message:/i.test(first(body, "event") ?? "");
+    // Zoko's outgoing-message events ("message:...:out") are the send itself, and carry the
+    // template, which its delivery updates often leave out
+    const zokoOut = zokoStyle && /:out$/i.test(first(body, "event") ?? "") && !first(body, "deliveryStatus");
     const event =
       normalizeEvent(q.event) ??
+      (zokoOut ? "sent" : null) ??
       ["deliveryStatus", "status", "message_status", "event", "type"]
         .map((f) => normalizeEvent(first(body, f)))
         .find((e): e is Ev => e !== null) ??
