@@ -10,8 +10,10 @@
 //            (onymous-app nativeCheckoutPath), copied to the order's note_attributes;
 //            the cart is marked recovered.
 //            Counts even when that cart row no longer exists.
-//     message: the order's phone was sent a recovery message in the ORDER_ATTRIBUTION_DAYS
-//            (default 1) before the order; the cart is marked assisted (clicked) or influenced.
+//     message: Onymous handed the order's phone to the recovery provider in the
+//            RECOVERY_WINDOW_DAYS (default 3) before the order and a message reached it; the
+//            cart is marked assisted (clicked) or influenced. Shoppers Onymous never handed
+//            over don't count, whatever the provider sent them.
 // - One row per Shopify order, keyed by (storeId, shopifyOrderId = the order's GID).
 // - paidTotal is current_total_price in the shop's currency, so refunds and
 //   order edits are reflected the next time Shopify sends orders/updated; a cancelled
@@ -151,29 +153,30 @@ const notASale = (o: ShopifyOrder) => !!o.test && !INCLUDE_TEST_ORDERS;
 export type SyncResult = "created" | "updated" | "removed" | "skipped";
 
 /**
- * Days after a recovery message in which an order by the same phone still counts.
- * 1 day reproduces Zoko's "Ordered" count (checked on Teeser: 27 orders within a day of a
- * message + 6 link-only = Zoko's 33).
+ * Days after Onymous hands a shopper to the recovery provider in which their order still
+ * counts as recovered. Covers the provider's whole flow (Teeser's Zoko flow: first message
+ * about 1h after the hand-off, follow-ups at about 24h and 48h).
  */
-export const ATTRIBUTION_DAYS = Number(process.env.ORDER_ATTRIBUTION_DAYS || 1);
+export const ATTRIBUTION_DAYS = Number(process.env.RECOVERY_WINDOW_DAYS || 3);
 
 type Db = Pick<typeof prisma, "$queryRaw" | "abandonedCart" | "recoveryEvent">;
 
 /**
- * How an order is tied to an Onymous recovery message, if at all.
+ * How an order is tied to recovery that Onymous started, if at all.
  *   link:    the order carries the gc_recover tag; id is null when the cart row no longer exists
- *   message: bought after a recovery message without the link. table/id name the cart or
- *            product view to close when known (null when matched from the provider's event log).
- *   source:  what proved it (tag | provider conversion | provider delivery | cart send time)
+ *   message: bought after Onymous handed the shopper to the provider and a message reached them.
+ *            table/id name the cart or product view that was handed over.
+ *   source:  what proved it (tag | provider delivery after the hand-off | hand-off alone, for a
+ *            shop whose provider reports no message status)
  */
 export type Attribution =
   | { via: "link"; table: "cart"; id: string | null; source: "tag" }
   | {
       via: "message";
-      table: "cart" | "browse" | null;
-      id: string | null;
+      table: "cart" | "browse";
+      id: string;
       clicked: boolean;
-      source: "conversion" | "delivery" | "cart";
+      source: "delivery" | "handoff";
     };
 
 /** Last 9 digits of every phone on the order (ignores +971 / 0 prefix differences). */
@@ -184,18 +187,14 @@ function orderPhoneKeys(o: ShopifyOrder): string[] {
 }
 
 /**
- * In order of strength:
- * 1. link:  the order carries gc_recover (checkout opened by the recovery link). It counts
- *           even if the cart row is gone (onymous-app deletes carts it closes as organic).
- * 2. conversion: the provider itself credited this order (a 'converted' RecoveryEvent,
- *           imported from Zoko's flow export by script/import-zoko-export.ts).
- * 3. delivery: the provider reported a recovery message delivered/read to the order's phone
- *           in the ATTRIBUTION_DAYS before the order (live webhook events; includes the
- *           provider's own follow-up messages). Only our recovery templates count (see the
- *           query); events from before the template was captured need a tracked cart or
- *           product-view row for the phone instead.
- * 4. cart:  only for shops with no provider events at all (e.g. no status webhook yet): a
- *           message Onymous sent to the order's phone in the window, from the cart rows.
+ * Only recovery Onymous started counts, the same way for every store and provider:
+ * 1. link:    the order carries gc_recover (checkout opened by the recovery link). It counts
+ *             even if the cart row is gone.
+ * 2. message: Onymous handed the order's phone to the provider (a cart / product-view send) in
+ *             the ATTRIBUTION_DAYS before the order, and the provider then reported a message
+ *             delivered or read to that phone before the order. A shop whose provider reports
+ *             no message status at all counts the hand-off alone.
+ * The provider's own conversions and other flows (shoppers Onymous never handed over) don't count.
  */
 export async function findAttribution(db: Db, shop: string, o: ShopifyOrder): Promise<Attribution | null> {
   const cartId = recoveryCartId(o);
@@ -204,86 +203,47 @@ export async function findAttribution(db: Db, shop: string, o: ShopifyOrder): Pr
     return { via: "link", table: "cart", id: cart?.id ?? null, source: "tag" };
   }
 
-  const converted = await db.recoveryEvent.findFirst({
-    where: { shop, event: "converted", orderId: { in: [String(o.id), o.name ?? ""].filter(Boolean) } },
-    select: { id: true },
-  });
-  if (converted) return { via: "message", table: null, id: null, clicked: false, source: "conversion" };
-
   const keys = orderPhoneKeys(o);
   if (!keys.length) return null;
   const orderAt = new Date(o.created_at);
   const from = new Date(orderAt.getTime() - ATTRIBUTION_DAYS * 86_400_000);
 
-  // Where an imported Zoko flow export covers the time, it is the source of truth: only messages
-  // it lists count. Elsewhere:
-  // Our recovery templates: the ones sent right after one of our own sends (cart / product view
-  // rows), plus any in an imported flow export. The provider account also sends other flows and
-  // broadcasts, so a message only counts when its template is one of ours. Events logged before
-  // the template was captured have none; those still need a tracked row for the phone.
-  const delivered = await db.$queryRaw<{ n: number }[]>`
-    WITH ours AS (
-      SELECT DISTINCT t.template FROM stores."RecoveryEvent" t
-      WHERE t.shop = ${shop} AND t.template IS NOT NULL AND t.at >= ${new Date(orderAt.getTime() - 30 * 86_400_000)}
-        AND (t.origin = 'import' OR EXISTS (
-          SELECT 1 FROM stores."AbandonedCart" c
-          CROSS JOIN LATERAL (VALUES (c."abandonedSentAt"), (c."lastAbandonedSentAt")) m(at)
-          WHERE c.shop = ${shop} AND right(regexp_replace(c.phone, '\\D', '', 'g'), 9) = t."phoneKey"
-            AND m.at BETWEEN t.at - interval '15 minutes' AND t.at + interval '1 minute'
-          UNION ALL
-          SELECT 1 FROM stores."ProductView" v
-          CROSS JOIN LATERAL (VALUES (v."abandonedSentAt"), (v."lastAbandonedSentAt")) m(at)
-          WHERE v.shop = ${shop} AND right(regexp_replace(v.phone, '\\D', '', 'g'), 9) = t."phoneKey"
-            AND m.at BETWEEN t.at - interval '15 minutes' AND t.at + interval '1 minute'))
-    )
-    SELECT COUNT(*)::int AS n FROM stores."RecoveryEvent" e
-    WHERE e.shop = ${shop} AND e.origin = 'webhook' AND e.event IN ('delivered', 'read')
-      AND e."phoneKey" = ANY(${keys}::text[]) AND e.at >= ${from} AND e.at <= ${orderAt}
-      AND (
-        e.template IN (SELECT template FROM ours)
-        OR EXISTS (
-          SELECT 1 FROM stores."RecoveryEvent" i
-          WHERE i.shop = ${shop} AND i.origin = 'import' AND i."phoneKey" = e."phoneKey"
-            AND (i."messageId" = e."messageId"
-                 OR (i.event = 'sent' AND i.at BETWEEN e.at - interval '12 hours' AND e.at + interval '3 minutes')))
-        OR (e.template IS NULL
-          AND COALESCE(e.at NOT BETWEEN
-                (SELECT MIN(i.at) FROM stores."RecoveryEvent" i WHERE i.shop = ${shop} AND i.origin = 'import')
-                AND (SELECT MAX(i.at) FROM stores."RecoveryEvent" i WHERE i.shop = ${shop} AND i.origin = 'import'), TRUE)
-          AND EXISTS (
-          SELECT 1 FROM stores."AbandonedCart" c
-          WHERE c.shop = ${shop} AND right(regexp_replace(c.phone, '\\D', '', 'g'), 9) = e."phoneKey"
-          UNION ALL
-          SELECT 1 FROM stores."ProductView" v
-          WHERE v.shop = ${shop} AND right(regexp_replace(v.phone, '\\D', '', 'g'), 9) = e."phoneKey"))
-      )`;
-  if (delivered[0]?.n) return { via: "message", table: null, id: null, clicked: false, source: "delivery" };
+  // Status webhooks from the provider: when the shop has them, a message must have reached the phone
+  const hasStatus = await db.recoveryEvent.findFirst({
+    where: { shop, origin: "webhook", event: { in: ["delivered", "read"] } },
+    select: { id: true },
+  });
 
-  // Provider events exist for this shop: they are the source of truth, no guessing from carts
-  const hasEvents = await db.recoveryEvent.findFirst({ where: { shop }, select: { id: true } });
-  if (hasEvents) return null;
-  // A row can be messaged twice (abandonedSentAt, then lastAbandonedSentAt); take the
-  // latest message sent before the order.
-  const rows = await db.$queryRaw<{ table: "cart" | "browse"; id: string; clicked: boolean }[]>`
+  // Hand-offs to the order's phone in the window; a row keeps its first and latest send.
+  // The latest one with a delivered message after it (or any, without status webhooks) wins.
+  const rows = await db.$queryRaw<{ table: "cart" | "browse"; id: string; clicked: boolean; delivered: boolean }[]>`
     WITH r AS (
       SELECT 'cart' AS "table", id, phone, "abandonedSentAt" AS a, "lastAbandonedSentAt" AS b, "recoveryClickedAt" AS c
       FROM stores."AbandonedCart" WHERE shop = ${shop}
       UNION ALL
       SELECT 'browse', id, phone, "abandonedSentAt", "lastAbandonedSentAt", "recoveryClickedAt"
       FROM stores."ProductView" WHERE shop = ${shop}
-    ), m AS (
-      SELECT "table", id, c,
-             CASE WHEN b IS NOT NULL AND b <= ${orderAt} THEN b ELSE a END AS sent_at
-      FROM r
-      WHERE right(regexp_replace(phone, '\\D', '', 'g'), 9) = ANY(${keys}::text[])
+    ), h AS (
+      SELECT DISTINCT "table", id, c, s.at AS handed_at, right(regexp_replace(phone, '\\D', '', 'g'), 9) AS k
+      FROM r CROSS JOIN LATERAL (VALUES (a), (b)) s(at)
+      WHERE s.at IS NOT NULL AND s.at >= ${from} AND s.at <= ${orderAt}
+        AND right(regexp_replace(phone, '\\D', '', 'g'), 9) = ANY(${keys}::text[])
     )
-    SELECT "table", id, (c IS NOT NULL AND c >= sent_at AND c <= ${orderAt}) AS clicked
-    FROM m
-    WHERE sent_at >= ${from} AND sent_at <= ${orderAt}
-    ORDER BY sent_at DESC
+    SELECT "table", id,
+           (c IS NOT NULL AND c >= handed_at AND c <= ${orderAt}) AS clicked,
+           EXISTS (
+             SELECT 1 FROM stores."RecoveryEvent" e
+             WHERE e.shop = ${shop} AND e.origin = 'webhook' AND e.event IN ('delivered', 'read')
+               AND e."phoneKey" = h.k
+               AND e.at >= handed_at - interval '5 minutes' AND e.at <= ${orderAt}
+           ) AS delivered
+    FROM h
+    ORDER BY delivered DESC, handed_at DESC
     LIMIT 1`;
   const r = rows[0];
-  return r ? { via: "message", table: r.table, id: r.id, clicked: r.clicked, source: "cart" } : null;
+  if (!r) return null;
+  if (r.delivered) return { via: "message", table: r.table, id: r.id, clicked: r.clicked, source: "delivery" };
+  return hasStatus ? null : { via: "message", table: r.table, id: r.id, clicked: r.clicked, source: "handoff" };
 }
 
 const CLEAR_CART_PURCHASE = {
