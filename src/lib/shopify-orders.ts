@@ -165,7 +165,8 @@ type Db = Pick<typeof prisma, "$queryRaw" | "abandonedCart" | "recoveryEvent">;
  * How an order is tied to recovery that Onymous started, if at all.
  *   link:    the order carries the gc_recover tag; id is null when the cart row no longer exists
  *   message: bought after Onymous handed the shopper to the provider and a message reached them.
- *            table/id name the cart or product view that was handed over.
+ *            table/id name the cart or product view that was handed over (null for a hand-off
+ *            restored from the provider's messages, which has no row).
  *   source:  what proved it (tag | provider delivery after the hand-off | hand-off alone, for a
  *            shop whose provider reports no message status)
  */
@@ -173,8 +174,8 @@ export type Attribution =
   | { via: "link"; table: "cart"; id: string | null; source: "tag" }
   | {
       via: "message";
-      table: "cart" | "browse";
-      id: string;
+      table: "cart" | "browse" | null;
+      id: string | null;
       clicked: boolean;
       source: "delivery" | "handoff";
     };
@@ -190,11 +191,13 @@ function orderPhoneKeys(o: ShopifyOrder): string[] {
  * Only recovery Onymous started counts, the same way for every store and provider:
  * 1. link:    the order carries gc_recover (checkout opened by the recovery link). It counts
  *             even if the cart row is gone.
- * 2. message: Onymous handed the order's phone to the provider (a cart / product-view send) in
- *             the ATTRIBUTION_DAYS before the order, and the provider then reported a message
- *             delivered or read to that phone before the order. A shop whose provider reports
- *             no message status at all counts the hand-off alone.
- * The provider's own conversions and other flows (shoppers Onymous never handed over) don't count.
+ * 2. message: Onymous handed the order's phone to the provider in the ATTRIBUTION_DAYS before
+ *             the order, and the provider then reported a message delivered or read to that
+ *             phone before the order. A shop whose provider reports no message status at all
+ *             counts the hand-off alone.
+ * Hand-offs come from the permanent log (RecoveryEvent 'handoff') and, for history before it,
+ * the rows' send columns (same SQL as onymous-dashboard lib/shopify/handoffs.ts).
+ * The provider's own conversions and shoppers Onymous never handed over don't count.
  */
 export async function findAttribution(db: Db, shop: string, o: ShopifyOrder): Promise<Attribution | null> {
   const cartId = recoveryCartId(o);
@@ -214,36 +217,49 @@ export async function findAttribution(db: Db, shop: string, o: ShopifyOrder): Pr
     select: { id: true },
   });
 
-  // Hand-offs to the order's phone in the window; a row keeps its first and latest send.
-  // The latest one with a delivered message after it (or any, without status webhooks) wins.
-  const rows = await db.$queryRaw<{ table: "cart" | "browse"; id: string; clicked: boolean; delivered: boolean }[]>`
-    WITH r AS (
-      SELECT 'cart' AS "table", id, phone, "abandonedSentAt" AS a, "lastAbandonedSentAt" AS b, "recoveryClickedAt" AS c
-      FROM stores."AbandonedCart" WHERE shop = ${shop}
+  // Hand-offs to the order's phone in the window. The latest one with a delivered message
+  // after it (or any, without status webhooks) wins.
+  const rows = await db.$queryRaw<{ tbl: string; row_id: string | null; clicked: boolean; delivered: boolean }[]>`
+    WITH h AS (
+      SELECT e."phoneKey" AS key, e.at,
+             CASE WHEN e."messageId" LIKE 'browse:%' THEN 'browse'
+                  WHEN e."messageId" LIKE 'cart:%' THEN 'cart' ELSE 'backfill' END AS tbl,
+             NULLIF(split_part(e."messageId", ':', 2), '') AS row_id
+      FROM stores."RecoveryEvent" e
+      WHERE e.shop = ${shop} AND e.event = 'handoff'
       UNION ALL
-      SELECT 'browse', id, phone, "abandonedSentAt", "lastAbandonedSentAt", "recoveryClickedAt"
-      FROM stores."ProductView" WHERE shop = ${shop}
-    ), h AS (
-      SELECT DISTINCT "table", id, c, s.at AS handed_at, right(regexp_replace(phone, '\\D', '', 'g'), 9) AS k
-      FROM r CROSS JOIN LATERAL (VALUES (a), (b)) s(at)
-      WHERE s.at IS NOT NULL AND s.at >= ${from} AND s.at <= ${orderAt}
-        AND right(regexp_replace(phone, '\\D', '', 'g'), 9) = ANY(${keys}::text[])
+      SELECT right(regexp_replace(c.phone, '\\D', '', 'g'), 9), s.at, 'cart', c.id
+      FROM stores."AbandonedCart" c
+      CROSS JOIN LATERAL (VALUES (c."abandonedSentAt"), (c."lastAbandonedSentAt")) s(at)
+      WHERE c.shop = ${shop} AND s.at IS NOT NULL
+      UNION ALL
+      SELECT right(regexp_replace(v.phone, '\\D', '', 'g'), 9), s.at, 'browse', v.id
+      FROM stores."ProductView" v
+      CROSS JOIN LATERAL (VALUES (v."abandonedSentAt"), (v."lastAbandonedSentAt")) s(at)
+      WHERE v.shop = ${shop} AND s.at IS NOT NULL
+    ), w AS (
+      SELECT * FROM h WHERE key = ANY(${keys}::text[]) AND at >= ${from} AND at <= ${orderAt}
     )
-    SELECT "table", id,
-           (c IS NOT NULL AND c >= handed_at AND c <= ${orderAt}) AS clicked,
+    SELECT w.tbl, w.row_id,
+           EXISTS (
+             SELECT 1 FROM stores."AbandonedCart" c
+             WHERE w.tbl = 'cart' AND c.id = w.row_id AND c."recoveryClickedAt" BETWEEN w.at AND ${orderAt}
+           ) AS clicked,
            EXISTS (
              SELECT 1 FROM stores."RecoveryEvent" e
              WHERE e.shop = ${shop} AND e.origin = 'webhook' AND e.event IN ('delivered', 'read')
-               AND e."phoneKey" = h.k
-               AND e.at >= handed_at - interval '5 minutes' AND e.at <= ${orderAt}
+               AND e."phoneKey" = w.key
+               AND e.at >= w.at - interval '5 minutes' AND e.at <= ${orderAt}
            ) AS delivered
-    FROM h
-    ORDER BY delivered DESC, handed_at DESC
+    FROM w
+    ORDER BY delivered DESC, w.at DESC, (w.row_id IS NULL)
     LIMIT 1`;
   const r = rows[0];
   if (!r) return null;
-  if (r.delivered) return { via: "message", table: r.table, id: r.id, clicked: r.clicked, source: "delivery" };
-  return hasStatus ? null : { via: "message", table: r.table, id: r.id, clicked: r.clicked, source: "handoff" };
+  const table: "cart" | "browse" | null = r.tbl === "cart" || r.tbl === "browse" ? r.tbl : null;
+  const hit = { via: "message" as const, table, id: table ? r.row_id : null, clicked: r.clicked };
+  if (r.delivered) return { ...hit, source: "delivery" };
+  return hasStatus ? null : { ...hit, source: "handoff" };
 }
 
 const CLEAR_CART_PURCHASE = {
