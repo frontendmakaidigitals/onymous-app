@@ -23,6 +23,7 @@
 import crypto from "crypto";
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@/generated/prisma/client";
+import { countryForCurrency, firstE164 } from "@/lib/phone";
 
 export const SHOPIFY_API_VERSION = process.env.SHOPIFY_ADMIN_API_VERSION || "2025-10";
 
@@ -51,8 +52,8 @@ export type ShopifyOrder = {
   email?: string | null;
   phone?: string | null;
   customer?: { first_name?: string | null; last_name?: string | null; email?: string | null; phone?: string | null } | null;
-  billing_address?: { name?: string | null; phone?: string | null } | null;
-  shipping_address?: { name?: string | null; phone?: string | null } | null;
+  billing_address?: { name?: string | null; phone?: string | null; country_code?: string | null } | null;
+  shipping_address?: { name?: string | null; phone?: string | null; country_code?: string | null } | null;
   shipping_lines?: { code?: string | null; price?: Money }[];
   total_shipping_price_set?: { shop_money?: { amount?: Money } };
   line_items?: {
@@ -80,6 +81,19 @@ export function verifyShopifyHmac(rawBody: string, hmacHeader: string | null, se
   const digest = crypto.createHmac("sha256", secret).update(rawBody, "utf8").digest();
   const given = Buffer.from(hmacHeader, "base64");
   return given.length === digest.length && crypto.timingSafeEqual(given, digest);
+}
+
+/**
+ * The order's phone as E.164 (+9715...), so it matches the same shopper's cart, browse and
+ * message rows exactly. Tries every phone on the order against the shipping/billing country,
+ * then the store's own country. A number that will not parse is kept as Shopify sent it
+ * (never dropped), so it can be found and reviewed: it will not start with "+".
+ * Same function as the dashboard's lib/shopify/orders.ts.
+ */
+export function orderPhone(o: ShopifyOrder, currency: string): string | null {
+  const raws = [o.phone, o.customer?.phone, o.billing_address?.phone, o.shipping_address?.phone];
+  const countries = [o.shipping_address?.country_code, o.billing_address?.country_code, countryForCurrency(currency)];
+  return firstE164(raws, countries) ?? raws.find((p) => !!p) ?? null;
 }
 
 function toRow(store: OrderStore, o: ShopifyOrder) {
@@ -128,7 +142,7 @@ function toRow(store: OrderStore, o: ShopifyOrder) {
     discountAmountDisplay: num(o.total_discounts),
     customerName,
     customerEmail: o.email ?? o.customer?.email ?? null,
-    customerPhone: o.phone ?? o.customer?.phone ?? o.billing_address?.phone ?? o.shipping_address?.phone ?? null,
+    customerPhone: orderPhone(o, store.currency),
     createdAt: new Date(o.created_at),
   };
 }
