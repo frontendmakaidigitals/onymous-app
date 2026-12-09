@@ -26,6 +26,7 @@ jobs:
             echo "REDIS_PORT=${{ vars.REDIS_PORT }}"
             echo "REDIS_HOST=${{ secrets.REDIS_HOST }}"
             echo "ENCRYPTION_KEY=${{ secrets.ENCRYPTION_KEY }}"
+            echo "HASH_KEY=${{ secrets.HASH_KEY }}"
             echo "DATABASE_URL=${{ secrets.DATABASE_URL }}"
             echo "REDIS_PASSWORD=${{ secrets.REDIS_PASSWORD }}"
             echo "DASHBOARD_ORIGINS=${{ vars.DASHBOARD_ORIGINS }}"

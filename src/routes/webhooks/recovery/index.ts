@@ -20,7 +20,7 @@
 import { timingSafeEqual } from "crypto";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { prisma } from "@/lib/prisma";
-import { decrypt } from "@/lib/crypto";
+import { decrypt, phoneColumns } from "@/lib/crypto";
 import { markAbandonedCartPurchased, phoneCandidates } from "@/lib/abandoned-cart";
 
 type Obj = Record<string, unknown>;
@@ -287,6 +287,7 @@ const recoveryWebhookRoutes: FastifyPluginAsync = async (app) => {
             event,
             phone: phones[0] ?? null,
             phoneKey,
+            ...phoneColumns(phones[0]),
             at,
             messageId,
             orderId: "",
