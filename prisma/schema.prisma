@@ -256,6 +256,7 @@ model Order {
   customerName            String?
   customerEmail           String?
   customerPhone           String?
+  customerPhoneIdx        String?
   visitorId               String?
   sessionId               String?
   createdAt               DateTime @default(now())
@@ -419,6 +420,8 @@ model RecoveryEvent {
   phone     String?
   /// last 9 digits of phone, for matching Shopify orders
   phoneKey  String?
+  phoneEnc  String?
+  phoneIdx  String?
   at        DateTime
   messageId String   @default("")
   orderId   String   @default("")

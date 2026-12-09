@@ -24,6 +24,7 @@ import crypto from "crypto";
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@/generated/prisma/client";
 import { countryForCurrency, firstE164 } from "@/lib/phone";
+import { phoneColumns } from "@/lib/crypto";
 
 export const SHOPIFY_API_VERSION = process.env.SHOPIFY_ADMIN_API_VERSION || "2025-10";
 
@@ -143,6 +144,7 @@ function toRow(store: OrderStore, o: ShopifyOrder) {
     customerName,
     customerEmail: o.email ?? o.customer?.email ?? null,
     customerPhone: orderPhone(o, store.currency),
+    customerPhoneIdx: phoneColumns(orderPhone(o, store.currency)).phoneIdx,
     createdAt: new Date(o.created_at),
   };
 }
