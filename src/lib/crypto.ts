@@ -26,6 +26,12 @@ export function decrypt(ciphertext: string): string {
   return Buffer.concat([decipher.update(encrypted), decipher.final()]).toString("utf8");
 }
 
+export function phoneKeyIndex(phone: string): string {
+  const hex = process.env.HASH_KEY;
+  if (!hex || Buffer.from(hex, "hex").length !== 32) throw new Error("HASH_KEY must be 64 hex characters");
+  return crypto.createHmac("sha256", Buffer.from(hex, "hex")).update(`phoneKey:${phone.replace(/\D/g, "").slice(-9)}`).digest("hex");
+}
+
 /**
  * Encrypted phone + blind index of its last 9 digits for stores."RecoveryEvent".
  * Must produce the same index as the dashboard (lib/auth/crypto.ts): HMAC-SHA256 with the shared

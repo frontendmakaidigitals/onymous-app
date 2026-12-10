@@ -24,7 +24,7 @@ import crypto from "crypto";
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@/generated/prisma/client";
 import { countryForCurrency, firstE164 } from "@/lib/phone";
-import { phoneColumns } from "@/lib/crypto";
+import { phoneColumns, phoneKeyIndex } from "@/lib/crypto";
 
 export const SHOPIFY_API_VERSION = process.env.SHOPIFY_ADMIN_API_VERSION || "2025-10";
 
@@ -222,7 +222,7 @@ export async function findAttribution(db: Db, shop: string, o: ShopifyOrder): Pr
     return { via: "link", table: "cart", id: cart?.id ?? null, source: "tag" };
   }
 
-  const keys = orderPhoneKeys(o);
+  const keys = orderPhoneKeys(o).map(phoneKeyIndex);
   if (!keys.length) return null;
   const orderAt = new Date(o.created_at);
   const from = new Date(orderAt.getTime() - ATTRIBUTION_DAYS * 86_400_000);
@@ -237,19 +237,19 @@ export async function findAttribution(db: Db, shop: string, o: ShopifyOrder): Pr
   // after it (or any, without status webhooks) wins.
   const rows = await db.$queryRaw<{ tbl: string; row_id: string | null; clicked: boolean; delivered: boolean }[]>`
     WITH h AS (
-      SELECT e."phoneKey" AS key, e.at,
+      SELECT e."phoneIdx" AS key, e.at,
              CASE WHEN e."messageId" LIKE 'browse:%' THEN 'browse'
                   WHEN e."messageId" LIKE 'cart:%' THEN 'cart' ELSE 'backfill' END AS tbl,
              NULLIF(split_part(e."messageId", ':', 2), '') AS row_id
       FROM stores."RecoveryEvent" e
       WHERE e.shop = ${shop} AND e.event = 'handoff'
       UNION ALL
-      SELECT right(regexp_replace(c.phone, '\\D', '', 'g'), 9), s.at, 'cart', c.id
+      SELECT c."phoneIdx", s.at, 'cart', c.id
       FROM stores."AbandonedCart" c
       CROSS JOIN LATERAL (VALUES (c."abandonedSentAt"), (c."lastAbandonedSentAt")) s(at)
       WHERE c.shop = ${shop} AND s.at IS NOT NULL
       UNION ALL
-      SELECT right(regexp_replace(v.phone, '\\D', '', 'g'), 9), s.at, 'browse', v.id
+      SELECT v."phoneIdx", s.at, 'browse', v.id
       FROM stores."ProductView" v
       CROSS JOIN LATERAL (VALUES (v."abandonedSentAt"), (v."lastAbandonedSentAt")) s(at)
       WHERE v.shop = ${shop} AND s.at IS NOT NULL
@@ -264,7 +264,7 @@ export async function findAttribution(db: Db, shop: string, o: ShopifyOrder): Pr
            EXISTS (
              SELECT 1 FROM stores."RecoveryEvent" e
              WHERE e.shop = ${shop} AND e.origin = 'webhook' AND e.event IN ('delivered', 'read')
-               AND e."phoneKey" = w.key
+               AND e."phoneIdx" = w.key
                AND e.at >= w.at - interval '5 minutes' AND e.at <= ${orderAt}
            ) AS delivered
     FROM w
