@@ -129,6 +129,8 @@ model AbandonedCart {
   id                  String    @id @default(cuid())
   shop                String
   phone               String
+  phoneEnc            String?
+  phoneIdx            String?
   customerId          String?
   cartToken           String?
   currency            String
@@ -167,6 +169,7 @@ model AbandonedCart {
   @@index([isPurchased, updatedAt])
   @@index([shop, isPurchased, lastActivityAt])
   @@index([shop, purchaseAttribution, purchasedAt])
+  @@index([shop, phoneIdx])
   @@schema("stores")
 }
 
@@ -350,6 +353,8 @@ model ProductView {
   id                  String    @id @default(cuid())
   shop                String
   phone               String
+  phoneEnc            String?
+  phoneIdx            String?
   customerId          String
   productId           String
   variantId           String?
@@ -380,6 +385,7 @@ model ProductView {
   @@unique([shop, phone, productId])
   @@index([shop, lastViewedAt])
   @@index([phone])
+  @@index([shop, phoneIdx])
   @@schema("stores")
 }
 

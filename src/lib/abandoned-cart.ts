@@ -1,6 +1,7 @@
 // lib/abandoned-cart.ts
 // Single write path for abandoned carts. Storefront cart sync and checkout phone entry
 // both land here — a cart from a known phone IS an abandoned checkout.
+import { phoneColumns } from "@/lib/crypto";
 import { prisma } from "@/lib/prisma";
 
 export type CartSource = "cart" | "checkout";
@@ -289,7 +290,7 @@ export async function upsertAbandonedCart(input: UpsertAbandonedCartInput) {
 
   const row = await prisma.abandonedCart.upsert({
     where: { shop_phone: { shop, phone } },
-    create: { shop, phone, ...contents },
+    create: { shop, phone, ...phoneColumns(phone), ...contents },
     update: { ...contents, ...(existing && newCycle ? NEW_CYCLE : {}) },
     select: { id: true, recoveryLink: true, checkoutPath: true },
   });

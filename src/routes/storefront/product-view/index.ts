@@ -1,5 +1,6 @@
 import type { FastifyPluginAsync } from "fastify";
 import { prisma } from "@/lib/prisma";
+import { phoneColumns } from "@/lib/crypto";
 import { cors, preflight, authenticateStorefront } from "@/lib/storefront-auth";
 
 /**
@@ -62,7 +63,7 @@ const productViewRoutes: FastifyPluginAsync = async (app) => {
 
     await prisma.productView.upsert({
       where: { shop_phone_productId: { shop, phone: customer.phone, productId } },
-      create: { shop, phone: customer.phone, productId, ...data },
+      create: { shop, phone: customer.phone, ...phoneColumns(customer.phone), productId, ...data },
       update: { ...data, viewCount: { increment: 1 } },
     });
 
