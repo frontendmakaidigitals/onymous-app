@@ -84,6 +84,11 @@ export function verifyShopifyHmac(rawBody: string, hmacHeader: string | null, se
   return given.length === digest.length && crypto.timingSafeEqual(given, digest);
 }
 
+function orderPhoneColumns(phone: string | null) {
+  const { phoneEnc, phoneIdx } = phoneColumns(phone);
+  return { customerPhoneEnc: phoneEnc, customerPhoneIdx: phoneIdx };
+}
+
 /**
  * The order's phone as E.164 (+9715...), so it matches the same shopper's cart, browse and
  * message rows exactly. Tries every phone on the order against the shipping/billing country,
@@ -144,7 +149,7 @@ function toRow(store: OrderStore, o: ShopifyOrder) {
     customerName,
     customerEmail: o.email ?? o.customer?.email ?? null,
     customerPhone: orderPhone(o, store.currency),
-    customerPhoneIdx: phoneColumns(orderPhone(o, store.currency)).phoneIdx,
+    ...orderPhoneColumns(orderPhone(o, store.currency)),
     createdAt: new Date(o.created_at),
   };
 }

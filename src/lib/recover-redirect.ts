@@ -1,6 +1,7 @@
 // Short recovery link: https://useonymous.com/r/<abandonedCartId>
 // Records the click, then 302s straight to the stored Shopify cart permalink
 // (no storefront homepage, no theme JS, no CORS preflight).
+import { plainPhone } from "@/lib/crypto";
 import type { FastifyPluginAsync, FastifyReply } from "fastify";
 import { prisma } from "@/lib/prisma";
 import {
@@ -34,6 +35,7 @@ const recoverRedirectRoutes: FastifyPluginAsync = async (app) => {
         email: true,
         name: true,
         phone: true,
+        phoneEnc: true,
       },
     });
     if (!row) return reply.code(404).send("Not found");
@@ -56,7 +58,7 @@ const recoverRedirectRoutes: FastifyPluginAsync = async (app) => {
     // Rows created before checkoutPath existed: build the permalink on the fly
     const target =
       row.checkoutPath ??
-      base + nativeCheckoutPath({ id, items, email: row.email, name: row.name, phone: row.phone });
+      base + nativeCheckoutPath({ id, items, email: row.email, name: row.name, phone: plainPhone(row) });
 
     return go(reply, target);
   });

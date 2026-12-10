@@ -13,14 +13,22 @@ export function encrypt(plaintext: string): string {
   return `${iv.toString("hex")}:${authTag.toString("hex")}:${encrypted.toString("hex")}`;
 }
 
+/**
+ * Reads both formats the dashboard (lib/auth/crypto.ts) can have written:
+ * iv:authTag:data (legacy, ENCRYPTION_KEY) and v<N>:iv:authTag:data (version 1 =
+ * ENCRYPTION_KEY, version N = ENCRYPTION_KEY_V<N>).
+ */
 export function decrypt(ciphertext: string): string {
-  const [ivHex, authTagHex, encryptedHex] = ciphertext.split(":");
+  const parts = ciphertext.split(":");
+  const version = /^v(\d+)$/.test(parts[0]!) ? Number(parts.shift()!.slice(1)) : 1;
+  const [ivHex, authTagHex, encryptedHex] = parts;
   if (!ivHex || !authTagHex || !encryptedHex) throw new Error("Malformed ciphertext");
   const iv        = Buffer.from(ivHex, "hex");
   const authTag   = Buffer.from(authTagHex, "hex");
   const encrypted = Buffer.from(encryptedHex, "hex");
+  const key       = version === 1 ? KEY : Buffer.from(process.env[`ENCRYPTION_KEY_V${version}`] ?? "", "hex");
 
-  const decipher  = crypto.createDecipheriv(ALGORITHM, KEY, iv);
+  const decipher  = crypto.createDecipheriv(ALGORITHM, key, iv);
   decipher.setAuthTag(authTag);
 
   return Buffer.concat([decipher.update(encrypted), decipher.final()]).toString("utf8");
@@ -50,5 +58,16 @@ export function phoneColumns(phone: string | null | undefined): { phoneEnc: stri
     return { phoneEnc, phoneIdx };
   } catch {
     return { phoneEnc: null, phoneIdx: null };
+  }
+}
+
+/** The phone from phoneEnc, else the plain column (dropped once every reader uses phoneEnc). */
+export function plainPhone(row: { phone: string; phoneEnc: string | null }): string {
+  if (!row.phoneEnc) return row.phone;
+  try {
+    return decrypt(row.phoneEnc);
+  } catch (e) {
+    console.error(`[pii] cannot decrypt phoneEnc: ${e instanceof Error ? e.message : e}`);
+    return row.phone;
   }
 }

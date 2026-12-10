@@ -5,7 +5,7 @@
 // Records the click (recoveryClickedAt) — the reason links land on a store page first.
 import type { FastifyPluginAsync } from "fastify";
 import { prisma } from "@/lib/prisma";
-import { decrypt } from "@/lib/crypto";
+import { decrypt, plainPhone } from "@/lib/crypto";
 import {
   itemsTotal,
   markRecoveryClicked,
@@ -203,7 +203,7 @@ const recoverRoutes: FastifyPluginAsync = async (app) => {
       customer: {
         name: cart.name || "",
         email: cart.email || "",
-        phone: cart.phone || "",
+        phone: plainPhone(cart),
       },
       // Always sent, also in "gulfcart" mode: the header snippet only redirects here when
       // the GulfCart checkout snippet isn't on the page (window.__gcCheckoutLoaded), so a
@@ -213,7 +213,7 @@ const recoverRoutes: FastifyPluginAsync = async (app) => {
         items,
         email: cart.email,
         name: cart.name,
-        phone: cart.phone,
+        phone: plainPhone(cart),
       }),
     };
   });

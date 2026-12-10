@@ -260,6 +260,7 @@ model Order {
   customerEmail           String?
   customerPhone           String?
   customerPhoneIdx        String?
+  customerPhoneEnc        String?
   visitorId               String?
   sessionId               String?
   createdAt               DateTime @default(now())
