@@ -52,3 +52,9 @@ export async function chargeFingerprint(shop: string | null | undefined): Promis
   const count = rows[0]?.count ?? 0;
   return g.enabled && (g.limit == null || count <= g.limit);
 }
+
+
+/** The store has fingerprinting turned on (the monthly limit is not looked at). */
+export async function fingerprintEnabled(shop: string | null | undefined): Promise<boolean> {
+  return (await gate(shop))?.enabled ?? false;
+}

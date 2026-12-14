@@ -2,6 +2,7 @@ import { randomBytes, createHash } from "crypto";
 import redis from "@/lib/redis";
 import { prisma } from "@/lib/prisma";
 import { verifyDevice } from "@/lib/fingerprint/fingerprint";
+import { fingerprintEnabled } from "@/lib/fingerprint/usage";
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 
@@ -41,7 +42,7 @@ async function touch(deviceId: string, lastSeenAt: Date) {
 }
 
 /** Path 1: device cookie (Chrome/Android with third-party cookies allowed). */
-export async function byCookie(cookieRaw: string | undefined): Promise<Match | null> {
+export async function byCookie(cookieRaw: string | undefined, shop: string): Promise<Match | null> {
     if (!cookieRaw) return null;
 
     const d = await prisma.trustedDevice.findUnique({
@@ -52,6 +53,12 @@ export async function byCookie(cookieRaw: string | undefined): Promise<Match | n
     const trustedSince = new Date(Date.now() - TRUST_DAYS * DAY_MS);
     if (!d || d.revokedAt || d.verifiedAt < trustedSince || !d.Customer.phone) {
         console.info("[recognize] cookie present but not trusted");
+        return null;
+    }
+
+    // Verified on a fingerprint store: a store without fingerprinting never accepts it
+    if (d.fpVerified && !(await fingerprintEnabled(shop))) {
+        console.info("[recognize] device verified on a fingerprint store, this store has it off");
         return null;
     }
 
@@ -127,7 +134,7 @@ export async function recognize(opts: {
     fpRequestId?: string;
 }): Promise<Match | null> {
     return (
-        (await byCookie(opts.cookie)) ??
+        (await byCookie(opts.cookie, opts.shop)) ??
         (opts.fpRequestId ? await byFingerprint(opts.fpRequestId, opts.shop) : null)
     );
 }

@@ -198,7 +198,7 @@ export type Attribution =
       table: "cart" | "browse" | null;
       id: string | null;
       clicked: boolean;
-      source: "delivery" | "handoff";
+      source: "delivery" | "handoff" | "provider";
     };
 
 /** Last 9 digits of every phone on the order (ignores +971 / 0 prefix differences). */
@@ -221,9 +221,24 @@ function orderPhoneKeys(o: ShopifyOrder): string[] {
  *             counts a hand-off in the window alone.
  * Hand-offs come from the permanent log (RecoveryEvent 'handoff') and, for history before it,
  * the rows' send columns (same SQL as onymous-dashboard lib/shopify/handoffs.ts).
- * The provider's own conversions and shoppers Onymous never handed over don't count.
+ * 3. provider: Zoko itself credited the order (a 'converted' event from its flow exports,
+ *             script/import-zoko-export.ts), whichever flow sent the message: the same rule as Zoko.
+ * Shoppers Onymous never handed over and Zoko didn't credit don't count.
  */
 export async function findAttribution(db: Db, shop: string, o: ShopifyOrder): Promise<Attribution | null> {
+  return (await findOwnAttribution(db, shop, o)) ?? (await providerCredit(db, shop, o));
+}
+
+/** Zoko credited this order itself: count it, the way Zoko does. */
+async function providerCredit(db: Db, shop: string, o: ShopifyOrder): Promise<Attribution | null> {
+  const hit = await db.recoveryEvent.findFirst({
+    where: { shop, provider: "zoko", event: "converted", orderId: String(o.id) },
+    select: { id: true },
+  });
+  return hit ? { via: "message", table: null, id: null, clicked: false, source: "provider" } : null;
+}
+
+async function findOwnAttribution(db: Db, shop: string, o: ShopifyOrder): Promise<Attribution | null> {
   const cartId = recoveryCartId(o);
   if (cartId) {
     const cart = await db.abandonedCart.findFirst({ where: { id: cartId, shop }, select: { id: true } });

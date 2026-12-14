@@ -7,6 +7,7 @@ import { testOtpFor } from "@/lib/sms";
 import { prisma } from "@/lib/prisma";
 import { sendOtp, verifyOtp } from "@/lib/otp";
 import { verifyDevice } from "@/lib/fingerprint/fingerprint";
+import { fingerprintEnabled } from "@/lib/fingerprint/usage";
 import { DEVICE_COOKIE, issueSession } from "@/lib/fingerprint/recognize";
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -92,6 +93,7 @@ const otpRoutes: FastifyPluginAsync = async (app) => {
         cookieHash: sha256(cookieRaw),
         fpVisitorId: fpUsable ? fp.visitorId : null,
         lastCountry: fp?.ipCountry ?? null,
+        fpVerified: await fingerprintEnabled(shop),
         verifiedAt: new Date(),
         lastSeenAt: new Date(),
       },

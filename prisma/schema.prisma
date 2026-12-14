@@ -343,6 +343,8 @@ model TrustedDevice {
   verifiedAt  DateTime
   lastSeenAt  DateTime  @default(now())
   revokedAt   DateTime?
+  // Verified on a store with fingerprinting on: only trusted on stores that have it on too
+  fpVerified  Boolean   @default(false)
   Customer    Customer  @relation(fields: [customerId], references: [id], onDelete: Cascade)
 
   @@index([customerId])
