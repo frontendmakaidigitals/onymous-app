@@ -212,10 +212,13 @@ function orderPhoneKeys(o: ShopifyOrder): string[] {
  * Only recovery Onymous started counts, the same way for every store and provider:
  * 1. link:    the order carries gc_recover (checkout opened by the recovery link). It counts
  *             even if the cart row is gone.
- * 2. message: Onymous handed the order's phone to the provider in the ATTRIBUTION_DAYS before
- *             the order, and the provider then reported a message delivered or read to that
- *             phone before the order. A shop whose provider reports no message status at all
- *             counts the hand-off alone.
+ * 2. message: Zoko's rule, which the provider's own conversions follow too: the provider
+ *             reported a message delivered or read to the order's phone in the ATTRIBUTION_DAYS
+ *             before the order (the window runs from that message, not from the hand-off), and
+ *             that message belongs to a hand-off Onymous made no more than ATTRIBUTION_DAYS
+ *             earlier (a flow keeps messaging for about two days after the hand-off). Failed
+ *             messages never count. A shop whose provider reports no message status at all
+ *             counts a hand-off in the window alone.
  * Hand-offs come from the permanent log (RecoveryEvent 'handoff') and, for history before it,
  * the rows' send columns (same SQL as onymous-dashboard lib/shopify/handoffs.ts).
  * The provider's own conversions and shoppers Onymous never handed over don't count.
@@ -230,7 +233,10 @@ export async function findAttribution(db: Db, shop: string, o: ShopifyOrder): Pr
   const keys = orderPhoneKeys(o).map(phoneKeyIndex);
   if (!keys.length) return null;
   const orderAt = new Date(o.created_at);
-  const from = new Date(orderAt.getTime() - ATTRIBUTION_DAYS * 86_400_000);
+  const window = ATTRIBUTION_DAYS * 86_400_000;
+  const from = new Date(orderAt.getTime() - window);
+  // A hand-off can be older than the window: its flow's later messages (+1h, +25h, +49h) still count
+  const earliest = new Date(orderAt.getTime() - 2 * window);
 
   // Status webhooks from the provider: when the shop has them, a message must have reached the phone
   const hasStatus = await db.recoveryEvent.findFirst({
@@ -238,9 +244,10 @@ export async function findAttribution(db: Db, shop: string, o: ShopifyOrder): Pr
     select: { id: true },
   });
 
-  // Hand-offs to the order's phone in the window. The latest one with a delivered message
-  // after it (or any, without status webhooks) wins.
-  const rows = await db.$queryRaw<{ tbl: string; row_id: string | null; clicked: boolean; delivered: boolean }[]>`
+  // Hand-offs to the order's phone, up to two windows back. The latest one with a delivered
+  // message after it that falls in the window (or, without status webhooks, a hand-off in the
+  // window) wins.
+  const rows = await db.$queryRaw<{ tbl: string; row_id: string | null; clicked: boolean; delivered: boolean; recent: boolean }[]>`
     WITH h AS (
       SELECT e."phoneIdx" AS key, e.at,
              CASE WHEN e."messageId" LIKE 'browse:%' THEN 'browse'
@@ -259,7 +266,7 @@ export async function findAttribution(db: Db, shop: string, o: ShopifyOrder): Pr
       CROSS JOIN LATERAL (VALUES (v."abandonedSentAt"), (v."lastAbandonedSentAt")) s(at)
       WHERE v.shop = ${shop} AND s.at IS NOT NULL
     ), w AS (
-      SELECT * FROM h WHERE key = ANY(${keys}::text[]) AND at >= ${from} AND at <= ${orderAt}
+      SELECT * FROM h WHERE key = ANY(${keys}::text[]) AND at >= ${earliest} AND at <= ${orderAt}
     )
     SELECT w.tbl, w.row_id,
            EXISTS (
@@ -270,17 +277,20 @@ export async function findAttribution(db: Db, shop: string, o: ShopifyOrder): Pr
              SELECT 1 FROM stores."RecoveryEvent" e
              WHERE e.shop = ${shop} AND e.origin = 'webhook' AND e.event IN ('delivered', 'read')
                AND e."phoneIdx" = w.key
-               AND e.at >= w.at - interval '5 minutes' AND e.at <= ${orderAt}
-           ) AS delivered
+               AND e.at >= w.at - interval '5 minutes'
+               AND e.at <= w.at + ${window / 1000}::float8 * interval '1 second'
+               AND e.at >= ${from} AND e.at <= ${orderAt}
+           ) AS delivered,
+           (w.at >= ${from}) AS recent
     FROM w
-    ORDER BY delivered DESC, w.at DESC, (w.row_id IS NULL)
+    ORDER BY delivered DESC, recent DESC, w.at DESC, (w.row_id IS NULL)
     LIMIT 1`;
   const r = rows[0];
   if (!r) return null;
   const table: "cart" | "browse" | null = r.tbl === "cart" || r.tbl === "browse" ? r.tbl : null;
   const hit = { via: "message" as const, table, id: table ? r.row_id : null, clicked: r.clicked };
   if (r.delivered) return { ...hit, source: "delivery" };
-  return hasStatus ? null : { ...hit, source: "handoff" };
+  return hasStatus || !r.recent ? null : { ...hit, source: "handoff" };
 }
 
 const CLEAR_CART_PURCHASE = {
