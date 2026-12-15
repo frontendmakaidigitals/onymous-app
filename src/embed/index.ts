@@ -51,11 +51,11 @@ const dashboardImgOrigin = (() => {
   }
 })();
 
-/** CSP for the popup page. Fingerprint Pro (region "ap") loads from fpcdn.io and talks to *.fpjs.io. */
+/** CSP for the popup page. Fingerprint Pro (region "ap") loads its agent from fpnpmcdn.net (the npm package's default; fpcdn.io is the fallback) and talks to *.fpjs.io. */
 function csp(frameAncestors: string[]) {
   return [
     "default-src 'self'",
-    "script-src 'self' https://fpcdn.io https://*.fpjs.io",
+    "script-src 'self' https://fpnpmcdn.net https://fpcdn.io https://*.fpjs.io",
     "connect-src 'self' https://*.fpjs.io https://*.api.fpjs.io",
     // + the dashboard, which serves uploaded store logos (http in local dev)
     `img-src 'self' https: data:${dashboardImgOrigin ? ` ${dashboardImgOrigin}` : ""}`,
