@@ -66,16 +66,31 @@ export async function sendCode(shop: string | null, phone: string): Promise<Send
 
 export type VerifyResult = { ok: true; token: string } | { ok: false; error: string };
 
+// Every identification is billed. A wrong code never uses its requestId (the server checks the
+// code first), so retries reuse it while it is still fresh (the server accepts it for 10 minutes).
+let pendingFp: { id: string; at: number } | null = null;
+const FP_REUSE_MS = 8 * 60 * 1000;
+
+async function fpForVerify(): Promise<string | undefined> {
+  if (pendingFp && Date.now() - pendingFp.at < FP_REUSE_MS) return pendingFp.id;
+  const id = await getFpRequestId();
+  pendingFp = id ? { id, at: Date.now() } : null;
+  return id;
+}
+
 export async function verifyCode(shop: string | null, phone: string, code: string): Promise<VerifyResult> {
   try {
-    const fpRequestId = await getFpRequestId();
+    const fpRequestId = await fpForVerify();
     const r = await api<{ token?: string; error?: string }>("/api/auth/otp/verify", {
       shop,
       phone,
       code,
       ...(fpRequestId ? { fpRequestId } : {}),
     });
-    if (r.ok && r.data.token) return { ok: true, token: r.data.token };
+    if (r.ok && r.data.token) {
+      pendingFp = null; // used up
+      return { ok: true, token: r.data.token };
+    }
     return {
       ok: false,
       error:

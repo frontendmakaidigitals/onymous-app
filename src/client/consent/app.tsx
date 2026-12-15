@@ -295,7 +295,10 @@ function Panel({ boot }: { boot: PopupBootstrap }) {
       // The panel is opened by the shopper, so it may fall back to the fingerprint.
       let token: string | null = null;
       try {
-        token = silent
+        // ?nofp=1: this browser already missed the fingerprint recently (billed per call), so the
+        // theme asks for the cookie only. Otherwise: cookie first, then the fingerprint.
+        const noFingerprint = new URLSearchParams(location.search).get("nofp") === "1";
+        token = silent || noFingerprint
           ? await recognizeByCookie(boot.shop)
           : boot.shop
             ? ((await recognizeDevice(boot.shop))?.token ?? null)
