@@ -11,6 +11,7 @@ export type DeviceSignal = {
   visitorId: string;
   confidence: number;
   risky: boolean;          // VPN / bot / tampering / incognito etc.
+  riskReasons: string[];   // which of those, for the logs
   ipCountry: string | null;
 };
 
@@ -25,30 +26,45 @@ export async function verifyDevice(requestId: string | null | undefined, shop: s
 
   // Single-use: a captured requestId can't be replayed
   const fresh = await redis.set(`gc:fpreq:${requestId}`, "1", "EX", 900, "NX");
-  if (fresh !== "OK") return null;
+  if (fresh !== "OK") {
+    console.info("[fingerprint] requestId already used");
+    return null;
+  }
 
   // Counted once per identification; ignored when the store has it off or is over its monthly limit
-  if (!(await chargeFingerprint(shop))) return null;
+  if (!(await chargeFingerprint(shop))) {
+    console.info("[fingerprint] store has it off or is over its monthly limit", shop);
+    return null;
+  }
 
   try {
     const event: any = await client.getEvent(requestId);
     const p = event?.products ?? {};
     const id = p.identification?.data;
-    if (!id?.visitorId) return null;
-    if (id.timestamp && Date.now() - id.timestamp > MAX_AGE_MS) return null;
+    if (!id?.visitorId) {
+      console.info("[fingerprint] event has no visitorId");
+      return null;
+    }
+    if (id.timestamp && Date.now() - id.timestamp > MAX_AGE_MS) {
+      console.info("[fingerprint] event too old");
+      return null;
+    }
 
     const bot = p.botd?.data?.bot?.result;
-    const risky =
-      p.vpn?.data?.result === true ||
-      (!!bot && bot !== "notDetected") ||
-      p.tampering?.data?.result === true ||
-      p.virtualMachine?.data?.result === true ||
-      id.incognito === true;
+    const riskReasons = [
+      p.vpn?.data?.result === true && "vpn",
+      !!bot && bot !== "notDetected" && "bot",
+      p.tampering?.data?.result === true && "tampering",
+      p.virtualMachine?.data?.result === true && "virtualMachine",
+      id.incognito === true && "incognito",
+    ].filter((r): r is string => !!r);
+    const risky = riskReasons.length > 0;
 
     return {
       visitorId: id.visitorId,
       confidence: id.confidence?.score ?? 0,
       risky,
+      riskReasons,
       ipCountry: p.ipInfo?.data?.v4?.geolocation?.country?.code ?? null,
     };
   } catch (err) {

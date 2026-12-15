@@ -85,6 +85,7 @@ export async function byFingerprint(fpRequestId: string | undefined, shop: strin
             visitorId: fp.visitorId,
             confidence: fp.confidence,
             risky: fp.risky,
+            riskReasons: fp.riskReasons,
         });
         return null;
     }
