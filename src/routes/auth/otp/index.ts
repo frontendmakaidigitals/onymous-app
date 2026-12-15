@@ -58,6 +58,7 @@ const otpRoutes: FastifyPluginAsync = async (app) => {
     const body = verifyBody.safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: "invalid_request" });
     const { shop, phone, code, fpRequestId } = body.data;
+    req.log.info({ shop, fpRequestId: !!fpRequestId, cookie: !!req.cookies[DEVICE_COOKIE] }, "[otp] verify signals");
 
     const result = await verifyOtp(shop, phone, code);
     if (result !== "ok") {

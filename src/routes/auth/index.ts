@@ -11,11 +11,17 @@ const authRoutes: FastifyPluginAsync = async (app) => {
     const body = recognizeBody.safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: "invalid_request" });
 
+    // Which signals this browser sent, so a failing recognition can be told apart (no values logged)
+    req.log.info(
+      { shop: body.data.shop, cookie: !!req.cookies[DEVICE_COOKIE], fpRequestId: !!body.data.fpRequestId },
+      "[recognize] attempt",
+    );
     const match = await recognize({
       shop: body.data.shop,
       cookie: req.cookies[DEVICE_COOKIE],
       ...(body.data.fpRequestId ? { fpRequestId: body.data.fpRequestId } : {}),
     });
+    req.log.info({ shop: body.data.shop, recognized: !!match, via: match?.via ?? null }, "[recognize] result");
     if (!match) return { recognized: false };
 
     const token = await issueSession(match, body.data.shop);
