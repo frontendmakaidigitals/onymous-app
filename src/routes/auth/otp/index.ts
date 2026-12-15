@@ -9,6 +9,7 @@ import { sendOtp, verifyOtp } from "@/lib/otp";
 import { verifyDevice } from "@/lib/fingerprint/fingerprint";
 import { fingerprintEnabled } from "@/lib/fingerprint/usage";
 import { DEVICE_COOKIE, issueSession } from "@/lib/fingerprint/recognize";
+import { recordRecognition } from "@/lib/fingerprint/events";
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 
@@ -119,6 +120,7 @@ const otpRoutes: FastifyPluginAsync = async (app) => {
       },
       shop,
     );
+    void recordRecognition({ shop, via: "otp", matched: true, customerId: customer.id });
     return { token, firstName: customer.firstName ?? null };
   });
 };

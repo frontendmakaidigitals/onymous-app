@@ -3,6 +3,7 @@ import redis from "@/lib/redis";
 import { prisma } from "@/lib/prisma";
 import { verifyDevice } from "@/lib/fingerprint/fingerprint";
 import { fingerprintEnabled } from "@/lib/fingerprint/usage";
+import { recordRecognition } from "@/lib/fingerprint/events";
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 
@@ -73,7 +74,7 @@ export async function byCookie(cookieRaw: string | undefined, shop: string): Pro
 }
 
 /** Path 2: server-verified fingerprint (Safari, iPhone, cookie-blocked browsers). */
-export async function byFingerprint(fpRequestId: string | undefined, shop: string): Promise<Match | null> {
+async function matchFingerprint(fpRequestId: string | undefined, shop: string): Promise<Match | null> {
     const fp = await verifyDevice(fpRequestId, shop);
 
     if (!fp) {
@@ -128,14 +129,23 @@ export async function byFingerprint(fpRequestId: string | undefined, shop: strin
     };
 }
 
+/** Same as above, and records the outcome (every call here is a billed identification). */
+export async function byFingerprint(fpRequestId: string | undefined, shop: string): Promise<Match | null> {
+    const m = await matchFingerprint(fpRequestId, shop);
+    if (fpRequestId) void recordRecognition({ shop, via: "fingerprint", matched: !!m, customerId: m?.customerId, ...(m ? { dedupe: m.deviceId } : {}) });
+    return m;
+}
+
 /** Cookie first (free); fingerprint only if a requestId is provided. */
 export async function recognize(opts: {
     shop: string;
     cookie?: string;
     fpRequestId?: string;
 }): Promise<Match | null> {
-    return (
-        (await byCookie(opts.cookie, opts.shop)) ??
-        (opts.fpRequestId ? await byFingerprint(opts.fpRequestId, opts.shop) : null)
-    );
+    const c = await byCookie(opts.cookie, opts.shop);
+    if (c) {
+        void recordRecognition({ shop: opts.shop, via: "cookie", matched: true, customerId: c.customerId, dedupe: c.deviceId });
+        return c;
+    }
+    return opts.fpRequestId ? byFingerprint(opts.fpRequestId, opts.shop) : null;
 }

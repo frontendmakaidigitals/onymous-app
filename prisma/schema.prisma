@@ -85,6 +85,7 @@ model Store {
   /// Identifications per calendar month (UTC); null = no limit
   fingerprintMonthlyLimit Int?                  @default(1000)
   FingerprintUsage        FingerprintUsage[]
+  RecognitionEvent        RecognitionEvent[]
   merchantSubscription    MerchantSubscription?
   Order                   Order[]
   pixelEvents             PixelEvent[]
@@ -455,6 +456,22 @@ model FingerprintUsage {
   Store     Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
 
   @@id([storeId, month])
+  @@schema("stores")
+}
+
+/// One row per recognition outcome that matters: a cookie match, every billed Fingerprint call
+/// (matched or not) and every OTP login. Cookie-only misses are not recorded (they are free noise).
+model RecognitionEvent {
+  id         String   @id @default(uuid())
+  storeId    String
+  at         DateTime @default(now())
+  /// cookie | fingerprint | otp
+  via        String
+  matched    Boolean
+  customerId String?
+  Store      Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@index([storeId, at])
   @@schema("stores")
 }
 

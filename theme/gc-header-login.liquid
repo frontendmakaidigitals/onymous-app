@@ -77,7 +77,9 @@
       html:not([data-gc-auth="in"]) #header-group shopify-account,
       html:not([data-gc-auth="in"]) #header-group a[href*="/account"],
       html:not([data-gc-auth="in"]) #header-group a[href*="customer_authentication"],
-      html:not([data-gc-auth="in"]) #header-group a[href*="/login"] {
+      html:not([data-gc-auth="in"]) #header-group a[href*="/login"],
+      html:not([data-gc-auth="in"]) .tsr-hdr__icons a[href*="/account"],
+      html:not([data-gc-auth="in"]) .tsr-hdr__micons a[href*="/account"] {
         display: none !important;
       }
 </style>
@@ -114,7 +116,7 @@
         var PDP_DEDUPE_MS = 30 * 60 * 1000; // one view per product per 30 min per tab session
         var SHOP_DOMAIN = {{ shop.permanent_domain | json }};
         var SEARCH_SELECTOR = '#header-group button[on\\:click*="search-modal"]';
-        var ACCOUNT_SELECTOR = '#header-group shopify-account, #header-group a[href*="/account"], #header-group a[href*="customer_authentication"], #header-group a[href*="/login"]';
+        var ACCOUNT_SELECTOR = '#header-group shopify-account, #header-group a[href*="/account"], #header-group a[href*="customer_authentication"], #header-group a[href*="/login"], .tsr-hdr__icons a[href*="/account"], .tsr-hdr__micons a[href*="/account"]';
         var AUTH_KEY = 'gc_auth';
         var TOKEN_KEY = 'gc_cart_token';
         var HASH_KEY = 'gc_cart_hash';
@@ -122,6 +124,18 @@
 
         var authResolved = false;          // true once we know the login state
         var AUTO_KEY = 'gc_login_prompted';
+        var FP_USED_KEY = 'gc_fp_used';     // this browser session already spent its fingerprint recognition
+        // Browser-session flags: a cookie with no expiry is shared by every tab and cleared when the
+        // browser closes (sessionStorage is per tab, so a new tab would prompt and bill again).
+        var RETRY_MS = 5 * 60 * 60 * 1000; // after 5 hours the whole flow starts again
+        // The cookie value is the time it was set: a flag older than RETRY_MS counts as unset.
+        function sessGet(k) {
+          var m = document.cookie.match(new RegExp('(?:^|; )' + k + '=(\\d+)'));
+          return !!m && Date.now() - Number(m[1]) < RETRY_MS;
+        }
+        function sessSet(k) { try { document.cookie = k + '=' + Date.now() + '; path=/; SameSite=Lax'; } catch (err) {} }
+        var FP_MISS_KEY = 'gc_fp_miss';     // last time the fingerprint did not recognise this browser
+        var FP_MISS_TTL = 5 * 60 * 60 * 1000; // don't pay for another identification for 5 hours
         var AUTO_DELAY = 10000;             // ms after page load before auto-opening login
 
         /* ---------------- recovery link (GulfPass-only stores) ----------------
@@ -225,12 +239,23 @@
         document.body.appendChild(frame);
         var panelOpen = false;
 
-        function openPanel() {
+        // The panel recognises the device itself: cookie first (free), then Fingerprint (billed per
+        // call). noFp asks for the cookie only, after a recent fingerprint miss in this browser.
+        function openPanel(noFp) {
           if (panelOpen) return;
           panelOpen = true;
+          // At most one fingerprint recognition per browser session (a session cookie, shared by
+          // all tabs and pages): after that the panel only checks the cookie.
+          try {
+            if (sessGet(FP_USED_KEY)) noFp = true;
+            else if (noFp !== true) sessSet(FP_USED_KEY);
+          } catch (err) {}
           frame.removeAttribute('style');
           frame.className = 'open'; // hidden until onymous:ready (never shown if already recognised)
-          frame.src = CHECKOUT_URL + PAGE_PATH + '?layout=auto&shop=' + encodeURIComponent(SHOP_DOMAIN);
+          frame.src = CHECKOUT_URL + PAGE_PATH + '?layout=auto&shop=' + encodeURIComponent(SHOP_DOMAIN) + (noFp === true ? '&nofp=1' : '');
+        }
+        function recentFpMiss() {
+          try { return Date.now() - Number(localStorage.getItem(FP_MISS_KEY) || 0) < FP_MISS_TTL; } catch (err) { return false; }
         }
         function closePanel() {
           panelOpen = false;
@@ -258,7 +283,7 @@
           var btn = e.target.closest && e.target.closest('[data-gc-header-btn]');
           if (!btn) return;
           e.preventDefault();
-          openPanel();
+          openPanel(false);
         });
 
         /* ---------------- auto-open login popup ---------------- */
@@ -266,16 +291,27 @@
        function autoPrompt() {
         if (isAuthed() || panelOpen) return;
         try {
-          if (sessionStorage.getItem(AUTO_KEY)) return; // already shown this session
-          sessionStorage.setItem(AUTO_KEY, '1');
+          if (sessGet(AUTO_KEY)) return; // already shown this browser session
+          sessSet(AUTO_KEY);
         } catch (err) {}
-        openPanel();
+        openPanel(recentFpMiss());
       }
       setTimeout(autoPrompt, AUTO_DELAY);
+
+        var probeFrames = [];   // silent probe iframes still alive
 
         window.addEventListener('message', function (e) {
           if (e.origin !== CHECKOUT_URL) return;
           var d = e.data || {};
+          // The silent probe only sees the device cookie. A browser that blocks third-party
+          // cookies (Safari, ...) always answers "not logged in" there, which must not wipe a
+          // login that is still valid here: a rejected token (401) logs out and re-probes below.
+          if (d.type === 'GC_AUTH_STATE' && !d.loggedIn && getToken() &&
+              probeFrames.some(function (f) { return f.contentWindow === e.source; })) {
+            authResolved = true;
+            try { sessionStorage.setItem('gc_probe', String(Date.now())); } catch (err) {}
+            return;
+          }
           if (e.source === frame.contentWindow) {
             if (d.type === 'onymous:ready') placePanel(d.template);
             if (d.type === 'onymous:resize' && typeof d.height === 'number') {
@@ -287,6 +323,14 @@
             authResolved = true;
             try { sessionStorage.setItem('gc_probe', String(Date.now())); } catch (err) {}
             var loggedIn = !!d.loggedIn;
+            // The panel (not the silent probe) answered: remember a miss so reloads and new tabs
+            // don't each pay for the fingerprint again
+            if (e.source === frame.contentWindow) {
+              try {
+                if (loggedIn) localStorage.removeItem(FP_MISS_KEY);
+                else localStorage.setItem(FP_MISS_KEY, String(Date.now()));
+              } catch (err) {}
+            }
             setAuth(loggedIn, typeof d.cartToken === 'string' ? d.cartToken : null);
             window.dispatchEvent(new CustomEvent('gc:auth', { detail: { loggedIn: loggedIn } }));
             if (loggedIn && panelOpen) closePanel();
@@ -312,7 +356,11 @@
           p.setAttribute('aria-hidden', 'true');
           p.src = CHECKOUT_URL + PAGE_PATH + '?silent=1&shop=' + encodeURIComponent(SHOP_DOMAIN);
           document.body.appendChild(p);
-          setTimeout(function () { p.remove(); }, 15000);
+          probeFrames.push(p);
+          setTimeout(function () {
+            p.remove();
+            probeFrames = probeFrames.filter(function (f) { return f !== p; });
+          }, 15000);
         }
         // Re-probe if marked authed but token missing/expired
         probe(isAuthed() && !getToken());
