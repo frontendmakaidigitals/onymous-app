@@ -25,7 +25,7 @@ import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@/generated/prisma/client";
 import { countryForCurrency, firstE164 } from "@/lib/phone";
 import { phoneColumns, phoneKeyIndex } from "@/lib/crypto";
-import { NON_RECOVERY_PATTERN } from "@/lib/zoko-template";
+import { RECOVERY_PATTERN } from "@/lib/zoko-template";
 
 export const SHOPIFY_API_VERSION = process.env.SHOPIFY_ADMIN_API_VERSION || "2025-10";
 
@@ -293,7 +293,7 @@ async function findOwnAttribution(db: Db, shop: string, o: ShopifyOrder): Promis
              SELECT 1 FROM stores."RecoveryEvent" e
              WHERE e.shop = ${shop} AND e.origin = 'webhook' AND e.event IN ('delivered', 'read')
                AND e."phoneIdx" = w.key
-               AND (e.template IS NULL OR e.template !~* ${NON_RECOVERY_PATTERN})
+               AND (e.template IS NULL OR e.template ~* ${RECOVERY_PATTERN})
                AND e.at >= w.at - interval '5 minutes'
                AND e.at <= w.at + ${window / 1000}::float8 * interval '1 second'
                AND e.at >= ${from} AND e.at <= ${orderAt}

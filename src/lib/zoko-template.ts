@@ -2,10 +2,16 @@
 // confirmations and the like). Zoko's status webhooks carry no template, so it is looked up
 // by message id. Same rule in both apps: keep in sync.
 
-/** Templates that never count as a recovery message. */
-export const NON_RECOVERY_PATTERN = "^(post_purchase|order_confirm)";
+/**
+ * Only these templates are recovery messages. Order tracking, post-purchase, support and chat
+ * messages reach the same phones and must not count. A message we could not look up has no
+ * template and still counts.
+ */
+export const RECOVERY_PATTERN = "^(initiated_checkout|abandoned)";
 export const isNonRecovery = (template: string | null | undefined) =>
-  !!template && new RegExp(NON_RECOVERY_PATTERN, "i").test(template);
+  !!template && !new RegExp(RECOVERY_PATTERN, "i").test(template);
+/** Label for a message Zoko knows but that used no template (a chat reply). */
+export const NO_TEMPLATE = "chat_message";
 
 /** The template a Zoko message used; null without ZOKO_API_KEY or if Zoko can't say. */
 export async function zokoTemplate(messageId: string): Promise<string | null> {
@@ -17,8 +23,10 @@ export async function zokoTemplate(messageId: string): Promise<string | null> {
       signal: AbortSignal.timeout(3000), // the webhook has to answer within 5s
     });
     if (!res.ok) return null;
-    const { templateId } = (await res.json()) as { templateId?: unknown };
-    return typeof templateId === "string" && templateId ? templateId : null;
+    const { templateId, type } = (await res.json()) as { templateId?: unknown; type?: unknown };
+    if (typeof templateId === "string" && templateId) return templateId;
+    // only a message Zoko describes as something other than a template is known to be chat
+    return typeof type === "string" && !/template/i.test(type) ? NO_TEMPLATE : null;
   } catch {
     return null;
   }
