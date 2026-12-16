@@ -150,4 +150,6 @@ export type PopupBootstrap = {
   textColor?: string | null;
   /** Fingerprint Pro allowed for this store (on, and under its monthly limit). Missing = not allowed. */
   fingerprint?: boolean;
+  /** may identify at OTP login (saves the device even on stores with recognition off) */
+  fingerprintLogin?: boolean;
 };

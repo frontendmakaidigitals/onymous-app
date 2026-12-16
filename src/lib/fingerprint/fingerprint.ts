@@ -21,7 +21,12 @@ const MAX_AGE_MS = 10 * 60 * 1000; // covers a slow OTP entry
  * The browser only sends a requestId; the real visitorId comes from
  * Fingerprint's server API, so a faked visitorId is useless.
  */
-export async function verifyDevice(requestId: string | null | undefined, shop: string | null | undefined): Promise<DeviceSignal | null> {
+export async function verifyDevice(
+  requestId: string | null | undefined,
+  shop: string | null | undefined,
+  /** OTP login: identify even if the store has recognition off (see fingerprintAllowedAtLogin) */
+  atLogin = false,
+): Promise<DeviceSignal | null> {
   if (!requestId) return null;
 
   // Single-use: a captured requestId can't be replayed
@@ -32,7 +37,7 @@ export async function verifyDevice(requestId: string | null | undefined, shop: s
   }
 
   // Counted once per identification; ignored when the store has it off or is over its monthly limit
-  if (!(await chargeFingerprint(shop))) {
+  if (!(await chargeFingerprint(shop, atLogin))) {
     console.info("[fingerprint] store has it off or is over its monthly limit", shop);
     return null;
   }

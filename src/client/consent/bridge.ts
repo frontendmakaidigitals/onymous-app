@@ -73,7 +73,7 @@ const FP_REUSE_MS = 8 * 60 * 1000;
 
 async function fpForVerify(): Promise<string | undefined> {
   if (pendingFp && Date.now() - pendingFp.at < FP_REUSE_MS) return pendingFp.id;
-  const id = await getFpRequestId();
+  const id = await getFpRequestId(true);
   pendingFp = id ? { id, at: Date.now() } : null;
   return id;
 }

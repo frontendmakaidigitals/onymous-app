@@ -85,7 +85,7 @@ const otpRoutes: FastifyPluginAsync = async (app) => {
 
     // Remember this device so recognize() can skip OTP next time.
     // Only a confident, non-risky fingerprint is stored (a weak match could recognise the wrong person).
-    const fp = await verifyDevice(fpRequestId, shop);
+    const fp = await verifyDevice(fpRequestId, shop, true);
     const fpUsable = !!fp && !fp.risky && fp.confidence >= 0.9;
     if (fp && !fpUsable) console.info("[fingerprint] not stored at login", { confidence: fp.confidence, riskReasons: fp.riskReasons });
     const cookieRaw = randomBytes(32).toString("base64url");

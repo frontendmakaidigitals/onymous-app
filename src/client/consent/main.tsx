@@ -7,5 +7,5 @@ import { App } from "./app";
 import { setFingerprintAllowed } from "@/client/fp-client";
 
 const boot = JSON.parse(document.getElementById("onymous-bootstrap")?.textContent || "{}") as PopupBootstrap;
-setFingerprintAllowed(boot.fingerprint === true);
+setFingerprintAllowed(boot.fingerprint === true, boot.fingerprintLogin === true);
 createRoot(document.getElementById("onymous-root")!).render(<App boot={boot} />);

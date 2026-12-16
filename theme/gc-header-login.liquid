@@ -239,16 +239,18 @@
         document.body.appendChild(frame);
         var panelOpen = false;
 
+        var panelUsedFp = false; // the open panel was allowed to use the fingerprint
         // The panel recognises the device itself: cookie first (free), then Fingerprint (billed per
         // call). noFp asks for the cookie only, after a recent fingerprint miss in this browser.
         function openPanel(noFp) {
           if (panelOpen) return;
           panelOpen = true;
+          panelUsedFp = false;
           // At most one fingerprint recognition per browser session (a session cookie, shared by
           // all tabs and pages): after that the panel only checks the cookie.
           try {
             if (sessGet(FP_USED_KEY)) noFp = true;
-            else if (noFp !== true) sessSet(FP_USED_KEY);
+            else if (noFp !== true) { sessSet(FP_USED_KEY); panelUsedFp = true; }
           } catch (err) {}
           frame.removeAttribute('style');
           frame.className = 'open'; // hidden until onymous:ready (never shown if already recognised)
@@ -328,7 +330,7 @@
             if (e.source === frame.contentWindow) {
               try {
                 if (loggedIn) localStorage.removeItem(FP_MISS_KEY);
-                else localStorage.setItem(FP_MISS_KEY, String(Date.now()));
+                else if (panelUsedFp) localStorage.setItem(FP_MISS_KEY, String(Date.now()));
               } catch (err) {}
             }
             setAuth(loggedIn, typeof d.cartToken === 'string' ? d.cartToken : null);

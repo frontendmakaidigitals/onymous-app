@@ -35,11 +35,21 @@ export async function fingerprintAllowed(shop: string | null | undefined): Promi
 }
 
 /**
+ * OTP login saves the device's fingerprint on every store, so that a store with fingerprinting on
+ * can recognise someone who logged in on a store with it off. Only the monthly limit stops it.
+ */
+export async function fingerprintAllowedAtLogin(shop: string | null | undefined): Promise<boolean> {
+  const g = await gate(shop);
+  if (!g) return false;
+  return g.limit == null || (await used(g.storeId)) < g.limit;
+}
+
+/**
  * A browser identified (it sent a fresh requestId): that call is already billed, so it is always
  * counted. Returns whether to use it: false when the store has fingerprinting off or the call
  * went over the monthly limit (a page loaded before the limit was hit).
  */
-export async function chargeFingerprint(shop: string | null | undefined): Promise<boolean> {
+export async function chargeFingerprint(shop: string | null | undefined, atLogin = false): Promise<boolean> {
   const g = await gate(shop);
   if (!g) return false; // unknown shop: nothing to bill it to, and nothing to recognise against
   const month = usageMonth();
@@ -50,7 +60,7 @@ export async function chargeFingerprint(shop: string | null | undefined): Promis
       SET "count" = "FingerprintUsage"."count" + 1, "updatedAt" = now()
     RETURNING "count"`;
   const count = rows[0]?.count ?? 0;
-  return g.enabled && (g.limit == null || count <= g.limit);
+  return (atLogin || g.enabled) && (g.limit == null || count <= g.limit);
 }
 
 

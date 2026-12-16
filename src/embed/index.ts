@@ -22,7 +22,7 @@ import {
   type PopupBootstrap,
 } from "@/lib/consent/templates";
 import { isStoreOrigin, storeOrigins } from "@/lib/store-origin";
-import { fingerprintAllowed } from "@/lib/fingerprint/usage";
+import { fingerprintAllowed, fingerprintAllowedAtLogin } from "@/lib/fingerprint/usage";
 
 const PUBLIC_DIR = path.join(process.cwd(), "dist", "public");
 const cache = new Map<string, string>();
@@ -161,6 +161,7 @@ const embedRoutes: FastifyPluginAsync = async (app) => {
         primaryColor: cfg.primaryColor,
         textColor: brand.textColor,
         fingerprint: await fingerprintAllowed(store.shopDomain),
+        fingerprintLogin: await fingerprintAllowedAtLogin(store.shopDomain),
       },
       storeOrigins(store),
     );
@@ -197,6 +198,7 @@ const embedRoutes: FastifyPluginAsync = async (app) => {
         primaryColor: cfg?.primaryColor ?? brand.primaryColor,
         textColor: brand.textColor,
         fingerprint: await fingerprintAllowed(store.shopDomain),
+        fingerprintLogin: await fingerprintAllowedAtLogin(store.shopDomain),
       },
       origins,
     );
