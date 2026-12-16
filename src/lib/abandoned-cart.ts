@@ -25,6 +25,8 @@ export type RecoveryItem = {
 const MAX_ITEMS = 100;
 const RESEND_COOLDOWN_MS = Number(process.env.CART_RECOVERY_RESEND_COOLDOWN_HOURS ?? 8) * 3600_000;
 const APP_ORIGIN = process.env.APP_ORIGIN ?? "https://useonymous.com";
+// How long after a purchase the same items still in the storefront cart count as leftovers
+const LEFTOVER_MS = 24 * 3600_000;
 
 // Provider statuses that mean the message did not reach the customer
 const FAILED_STATUSES = new Set(["failed", "failed_to_deliver"]);
@@ -212,6 +214,12 @@ const NEW_CYCLE = {
   deliveryStatus: null,
 } as const;
 
+/** Same variants in the same quantities, in any order. */
+function sameItems(a: RecoveryItem[], b: RecoveryItem[]) {
+  const key = (items: RecoveryItem[]) => items.map((i) => `${i.variant_id}:${i.quantity}`).sort().join(",");
+  return key(a) === key(b);
+}
+
 export type UpsertAbandonedCartInput = {
   shop: string;
   phone: string;
@@ -233,6 +241,7 @@ export type UpsertAbandonedCartInput = {
  * - source escalates cart -> checkout within a cycle, never back.
  * - Every call with items moves lastActivityAt (resets the send timer).
  * - Empty carts are ignored: no row is created and a saved one keeps its items.
+ * - A storefront sync of the items just bought is ignored, so the purchased row is kept.
  * - Rebuilds recoveryLink + checkoutPath on every call, so they always match the latest cart.
  */
 export async function upsertAbandonedCart(input: UpsertAbandonedCartInput) {
@@ -253,7 +262,11 @@ export async function upsertAbandonedCart(input: UpsertAbandonedCartInput) {
   const existing = await prisma.abandonedCart.findUnique({
     where: { shop_phone: { shop, phone } },
     select: {
+      id: true,
+      recoveryLink: true,
+      items: true,
       isPurchased: true,
+      purchasedAt: true,
       abandonedSentAt: true,
       source: true,
       email: true,
@@ -263,6 +276,18 @@ export async function upsertAbandonedCart(input: UpsertAbandonedCartInput) {
       cartToken: true,
     },
   });
+
+  // The storefront cart can outlive the order. Starting a new cycle for it would erase the
+  // purchase and message history, and the cleanup would then delete the row.
+  if (
+    input.source === "cart" &&
+    existing?.isPurchased &&
+    existing.purchasedAt &&
+    Date.now() - existing.purchasedAt.getTime() < LEFTOVER_MS &&
+    sameItems(items, normalizeItems(existing.items))
+  ) {
+    return { id: existing.id, recoveryLink: existing.recoveryLink, source: existing.source as CartSource };
+  }
 
   const cooledDown =
     !!existing?.abandonedSentAt &&

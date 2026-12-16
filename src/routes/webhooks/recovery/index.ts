@@ -22,6 +22,7 @@ import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { prisma } from "@/lib/prisma";
 import { decrypt, phoneColumns } from "@/lib/crypto";
 import { markAbandonedCartPurchased, phoneCandidates } from "@/lib/abandoned-cart";
+import { isNonRecovery, zokoTemplate } from "@/lib/zoko-template";
 
 type Obj = Record<string, unknown>;
 type Ev = "sent" | "delivered" | "read" | "failed" | "clicked" | "purchase";
@@ -274,10 +275,19 @@ const recoveryWebhookRoutes: FastifyPluginAsync = async (app) => {
         deliveryStatus: first(body, "deliveryStatus"),
         messageId,
       };
-      if (!templateOf(body)) {
+      let template = templateOf(body);
+      if (!template && zokoStyle) {
+        // One message sends several statuses: look it up once
+        const known = await prisma.recoveryEvent.findFirst({
+          where: { shop, messageId, template: { not: null } },
+          select: { template: true },
+        });
+        template = known?.template ?? (await zokoTemplate(messageId));
+      }
+      if (!template) {
         req.log.info({ source, event, keys: keyPaths(body).slice(0, 60), ...shape }, "[recovery-webhook] no template in payload");
       } else {
-        req.log.info({ source, event, template: templateOf(body), ...shape }, "[recovery-webhook] template in payload");
+        req.log.info({ source, event, template, ...shape }, "[recovery-webhook] template in payload");
       }
       try {
         await prisma.recoveryEvent.createMany({
@@ -291,13 +301,17 @@ const recoveryWebhookRoutes: FastifyPluginAsync = async (app) => {
             at,
             messageId,
             orderId: "",
-            template: templateOf(body),
+            template,
             origin: "webhook",
           }],
           skipDuplicates: true,
         });
       } catch (err) {
         req.log.error({ err, source, event }, "[recovery-webhook] event log failed");
+      }
+      // An order confirmation must not mark the reminder as delivered or read
+      if (isNonRecovery(template)) {
+        return reply.send({ ok: true, event, ignored: "not a recovery message" });
       }
     }
 

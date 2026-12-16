@@ -37,6 +37,7 @@ jobs:
             echo "FP_PUBLIC_KEY=${{ secrets.FP_PUBLIC_KEY }}"
             echo "CHECKOUT_TOKEN_SECRET=${{ secrets.CHECKOUT_TOKEN_SECRET }}"
             echo "OTP_TEST_NUMBERS=${{ secrets.OTP_TEST_NUMBERS }}"
+            echo "ZOKO_API_KEY=${{ secrets.ZOKO_API_KEY }}"
           } > .env
 
       - name: Install dependencies
