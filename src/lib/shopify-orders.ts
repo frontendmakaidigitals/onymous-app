@@ -225,9 +225,36 @@ function orderPhoneKeys(o: ShopifyOrder): string[] {
  * 3. provider: Zoko itself credited the order (a 'converted' event from its flow exports,
  *             script/import-zoko-export.ts), whichever flow sent the message: the same rule as Zoko.
  * Shoppers Onymous never handed over and Zoko didn't credit don't count.
+ * For a Zoko shop with imported credits, only 1 and 3 are counted (matchesZoko).
  */
 export async function findAttribution(db: Db, shop: string, o: ShopifyOrder): Promise<Attribution | null> {
-  return (await findOwnAttribution(db, shop, o)) ?? (await providerCredit(db, shop, o));
+  return (await matchOrder(db, shop, o)).credit;
+}
+
+/**
+ * credit: what the order is counted as. purchase: what closes the shopper's cart, which can be
+ * a match by our own rule that is not credited, so a bought cart never shows as abandoned.
+ */
+async function matchOrder(db: Db, shop: string, o: ShopifyOrder) {
+  const own = await findOwnAttribution(db, shop, o);
+  if (own?.via === "link") return { credit: own, purchase: own };
+  const provider = await providerCredit(db, shop, o);
+  const credit = (await matchesZoko(db, shop)) ? provider : (own ?? provider);
+  return { credit, purchase: own ?? provider };
+}
+
+/**
+ * A Zoko shop whose Zoko credits have been imported counts what Zoko counts, plus sales
+ * through the recovery link (those hold even when the buyer used another phone number).
+ * New orders are credited once an export that includes them is imported and orders are synced.
+ */
+async function matchesZoko(db: Db, shop: string): Promise<boolean> {
+  const rows = await db.$queryRaw<unknown[]>`
+    SELECT 1 FROM stores."RecoveryEvent" e
+    JOIN stores."Store" s ON s."shopDomain" = e.shop AND s."cartRecoveryProvider" = 'zoko'
+    WHERE e.shop = ${shop} AND e.provider = 'zoko' AND e.event = 'converted'
+    LIMIT 1`;
+  return rows.length > 0;
 }
 
 /** Zoko credited this order itself: count it, the way Zoko does. */
@@ -359,13 +386,13 @@ export async function syncShopifyOrder(store: OrderStore, o: ShopifyOrder): Prom
       return "removed";
     }
 
-    const match = await findAttribution(tx, store.shopDomain, o);
+    const { credit, purchase: match } = await matchOrder(tx, store.shopDomain, o);
     // No longer attributed (e.g. the window was shortened): undo the cart close it made
     if (!match && existing.some((e) => e.attribution)) {
       await clearPurchaseMarks(tx, store.shopDomain, orderNumericId, orderAt);
     }
 
-    const data = { ...toRow(store, o), attribution: match?.via ?? null };
+    const data = { ...toRow(store, o), attribution: credit?.via ?? null };
     const purchase = {
       isPurchased: true,
       purchasedAt: data.createdAt,
