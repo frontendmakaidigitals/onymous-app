@@ -225,7 +225,8 @@ function orderPhoneKeys(o: ShopifyOrder): string[] {
  * 3. provider: Zoko itself credited the order (a 'converted' event from its flow exports,
  *             script/import-zoko-export.ts), whichever flow sent the message: the same rule as Zoko.
  * Shoppers Onymous never handed over and Zoko didn't credit don't count.
- * For a Zoko shop with imported credits, only 1 and 3 are counted (matchesZoko).
+ * For a Zoko shop, orders its imported exports cover count only 1 and 3 (zokoDecides).
+ * Orders placed after the last import count 2 as well, until an export covers them.
  */
 export async function findAttribution(db: Db, shop: string, o: ShopifyOrder): Promise<Attribution | null> {
   return (await matchOrder(db, shop, o)).credit;
@@ -239,22 +240,27 @@ async function matchOrder(db: Db, shop: string, o: ShopifyOrder) {
   const own = await findOwnAttribution(db, shop, o);
   if (own?.via === "link") return { credit: own, purchase: own };
   const provider = await providerCredit(db, shop, o);
-  const credit = (await matchesZoko(db, shop)) ? provider : (own ?? provider);
+  const credit = (await zokoDecides(db, shop, new Date(o.created_at))) ? provider : (own ?? provider);
   return { credit, purchase: own ?? provider };
 }
 
 /**
- * A Zoko shop whose Zoko credits have been imported counts what Zoko counts, plus sales
- * through the recovery link (those hold even when the buyer used another phone number).
- * New orders are credited once an export that includes them is imported and orders are synced.
+ * Whether Zoko's own figures settle this order: a Zoko shop with imported credits, for an order
+ * placed no later than the newest message in those imports. Then it counts what Zoko counts, plus
+ * sales through the recovery link (those hold even when the buyer used another phone number).
+ * A newer order is in no export yet, so our own message rule counts it until one is imported and
+ * orders are synced again.
  */
-async function matchesZoko(db: Db, shop: string): Promise<boolean> {
-  const rows = await db.$queryRaw<unknown[]>`
-    SELECT 1 FROM stores."RecoveryEvent" e
+async function zokoDecides(db: Db, shop: string, orderAt: Date): Promise<boolean> {
+  // Only imports write origin 'import', and only they carry 'converted'
+  const rows = await db.$queryRaw<{ until: Date | null; credits: boolean | null }[]>`
+    SELECT MAX(e.at) AS until, bool_or(e.event = 'converted') AS credits
+    FROM stores."RecoveryEvent" e
     JOIN stores."Store" s ON s."shopDomain" = e.shop AND s."cartRecoveryProvider" = 'zoko'
-    WHERE e.shop = ${shop} AND e.provider = 'zoko' AND e.event = 'converted'
-    LIMIT 1`;
-  return rows.length > 0;
+    WHERE e.shop = ${shop} AND e.provider = 'zoko' AND e.origin = 'import'
+      AND e.event IN ('sent', 'converted')`;
+  const { until, credits } = rows[0] ?? {};
+  return !!credits && !!until && orderAt <= until;
 }
 
 /** Zoko credited this order itself: count it, the way Zoko does. */
